@@ -1,3 +1,11 @@
+# AirX stand-3.0 torque-control release
+
+**Start with [TEST_STAND.md](TEST_STAND.md).** This release adds selectable SI torque control, physics/lookup force inversion, acknowledged tuning controls, gyro zeroing and complete-table staging. Your servo calibration and port map are preserved. Safety checks and XIAO link-loss STOP are enabled by default; the older descriptions of disabled defaults below describe the upstream stand-2.18 behavior. A separate constrained-stand build omits only the A1 switch requirement when that switch is not fitted.
+
+The [radio flasher for macOS](downloads/AirX-radio-mac.zip), [firmware binaries](firmware/), [build report](BUILD_REPORT.md), [offline tuning interface](tools/torque_control/) and [simulation results](modeling/) are included.
+
+The earlier firmware history and operating reference follow.
+
 # ESC stand test: staircase throttle sweep
 
 Steps the ESC throttle on **A5** from **5 % to 10 % duty** (1000 → 2000 µs at 50 Hz) and holds **1 s at each level**. It's driven from a laptop over the XIAO ESP32C6 link.
