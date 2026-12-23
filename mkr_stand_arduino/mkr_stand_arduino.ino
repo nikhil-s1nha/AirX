@@ -60,7 +60,7 @@ static const float    VDIV_RATIO      = 12.0f / 112.0f;
 static const float    V5_RATIO        = 6.8f / 16.8f;   // VIN -> 10k -> A2 -> 6.8k -> GND
 static const uint32_t V5_DIP_MV       = 4500;           // log a "5V DIP" event below this
 static const uint32_t LINK_BAUD       = 921600;
-#define FW_VERSION "stand-3.3-torque"   // shown at boot and by `status`
+#define FW_VERSION "stand-3.4-torque"   // shown at boot and by `status`
 
 #define PIN_ARM  A1
 #define PIN_VBAT A3
@@ -149,6 +149,9 @@ static State    state         = ST_OFF;
 static uint16_t thr_us        = THR_FLOOR_US;
 static uint32_t pulses_since  = 0;   // when 1000 µs pulses started (ESC arming)
 static uint32_t last_rx_ms    = 0;
+// Link age check. last_rx_ms can be a few ms NEWER than the loop's `now` (a line read after `now` was
+// taken), so the difference must be signed: unsigned, it wraps to a huge age and a false timeout.
+static bool linkSilent(uint32_t now, uint32_t ms) { return (int32_t)(now - last_rx_ms) > (int32_t)ms; }
 static uint32_t off_at        = 0;   // pending "off" after a run is stopped (0 = none)
 static bool     vanes_on      = false;
 
@@ -1736,7 +1739,7 @@ static void torqueService(uint32_t now) {
   if (dt > .05f) dt = .05f;
   const float target = airx::thrustTarget(thr_us, zprm.tmax, zVfac(), zprm.tgam);
   torque_thrust_N = airx::updateThrust(torque_thrust_N, target, dt, torque_cfg.motorTau);
-  if (torque_mode != airx::Legacy && stab_on && !torque_shadow && now - last_rx_ms > 1000) {
+  if (torque_mode != airx::Legacy && stab_on && !torque_shadow && linkSilent(now, 1000)) {
     torqueTrip("torque controller link timeout"); return;
   }
   if (!torque_zero_on) return;
@@ -3236,7 +3239,7 @@ void loop() {
   updateV5(now);
 
   if (isRunning(state)) {
-    if (cfg.hb_ms && now - last_rx_ms > cfg.hb_ms) {
+    if (cfg.hb_ms && linkSilent(now, cfg.hb_ms)) {
       abortRun("link timeout (no hb)");
     }
 #if REQUIRE_ARM_SWITCH
