@@ -141,7 +141,7 @@ Checks:
 - **LSM6DSOX** (0x6A): 833 Hz, ±16 g, ±2000 °/s. Gyro, accel and temperature.
 - **LIS3MDL** (0x1C): 80 Hz, ±4 gauss. Magnetometer.
 
-Values are in each sensor's own axes; the 30° sled rotation isn't applied. Missing sensors are skipped, and a sensor with 20 failed reads in a row is dropped.
+Values are in each sensor's own axes; the −30° sled rotation isn't applied. Missing sensors are skipped, and a sensor with 20 failed reads in a row is dropped.
 
 **Commands:**
 - `imu` shows which sensors are present, read errors and BNO calibration;
@@ -161,7 +161,7 @@ Values are in each sensor's own axes; the 30° sled rotation isn't applied. Miss
 - **Orientation:** the vehicle's orientation from the BNO055 quaternion. If the BNO055 is missing, it uses LSM6DSOX gravity, which gives tilt only and no heading.
 - **Readouts:** tilt from vertical, roll, pitch and heading. When Z-hold height is present, the vehicle is drawn at that height beside the 500 mm rail.
 - **Follows the crosshair:** pause, hover over any moment in the plots, and the pose shows that moment.
-- **Mount settings:** the sensor axis that runs along the vehicle, and the deck's yaw about it. The IMU deck is mounted with **sensor y along the vehicle axis**, with x and z radial, so the default is **y**. On first data, the page picks **+y or −y** from gravity, assuming the vehicle starts upright. Set the deck yaw (default 30°, from the wiring handoff) so that body x points at vane V1. Both settings are remembered by the browser.
+- **Mount settings:** the sensor axis that runs along the vehicle, and the deck's yaw about it. The IMU deck is mounted with **sensor y along the vehicle axis**, with x and z radial, so the default is **y**. On first data, the page picks **+y or −y** from gravity, assuming the vehicle starts upright. Set the deck yaw (default −30°, measured by leaning the nose toward each vane) so that body x points at vane V1. Both settings are remembered by the browser.
 - **Body angles to plot** (rocket convention, named by sensor axis; signs are right-handed about the sensor axes):
   - `pose/tilt_about_x_deg` and `pose/tilt_about_z_deg`: tilt about the two radial axes, worked out from the direction of gravity. They're absolute, so they don't drift, and they work from the LSM6DSOX alone. After a roll they are in the rotated body axes, which is the split the vanes would have to correct.
   - `pose/tilt_total_deg`: the angle between the vehicle axis and vertical.
@@ -412,7 +412,7 @@ BNO055 quaternion blended with the LSM gyro (0.5 s complementary filter), so nei
 `cfg sgyro 0` goes back to BNO-only. Needs the vanes calibrated and servo power on.
 
 **Frames.** Sensor y runs along the vehicle; at `stab on` the sign is taken from gravity, so the vehicle must
-be standing upright. The deck is turned `syaw` (30°) about the axis so body +x points at V1, the same
+be standing upright. The deck is turned `syaw` (−30°) about the axis so body +x points at V1, the same
 construction as the plotter's mount settings (if V1 in the 3D view matches the real V1, the stabilizer is right).
 
 **Law** (vane degrees, through the thrust mixer):
@@ -449,7 +449,7 @@ roll gains 3× higher oscillate. Treat the defaults as a starting point.
 | `cfg skp skd ski` | tilt gains (vane ° per °, per °/s, per °·s) |
 | `cfg srkp srkd srki` | roll gains |
 | `cfg ssign ±1`, `cfg srsign ±1` | flip tilt / roll output |
-| `cfg syaw deg` | deck yaw about the vehicle axis (default 30) |
+| `cfg syaw deg` | deck yaw about the vehicle axis (default −30: from above, IMU +x sits 30° from V1 toward V2) |
 | `cfg stilt deg`, `cfg sglpf Hz`, `cfg simax deg`, `cfg ssched 0\|1` | cut-off tilt, gyro filter, integrator limit, thrust schedule |
 
 Any manual vane command (test, wiggle, vane, servo, jog, calibration), `vanes off` and STOP switch it off;

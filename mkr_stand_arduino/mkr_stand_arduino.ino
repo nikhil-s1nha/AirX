@@ -59,7 +59,7 @@ static const float    VDIV_RATIO      = 12.0f / 112.0f;
 static const float    V5_RATIO        = 6.8f / 16.8f;   // VIN -> 10k -> A2 -> 6.8k -> GND
 static const uint32_t V5_DIP_MV       = 4500;           // log a "5V DIP" event below this
 static const uint32_t LINK_BAUD       = 921600;
-#define FW_VERSION "stand-2.20"   // shown at boot and by `status`
+#define FW_VERSION "stand-2.21"   // shown at boot and by `status`
 
 #define PIN_ARM  A1
 #define PIN_VBAT A3
@@ -788,7 +788,7 @@ static uint32_t z_last_us = 0, z_last_out = 0, z_fail = 0;
 //   BNO055   0x28  IMUPLUS fusion, 100 Hz. Burst 0x08..0x35 (46 bytes).
 //   LSM6DSOX 0x6A  833 Hz, +-16 g, +-2000 dps. Burst 0x20..0x2D (temp, gyro, accel).
 //   LIS3MDL  0x1C  80 Hz UHP, +-4 gauss. Burst 0x28..0x2D.
-// Raw sensor frames: the 30 deg sled rotation is NOT applied here.
+// Raw sensor frames: the -30 deg sled rotation is NOT applied here.
 // Stream line (raw register values; the plot page applies the scales):
 //   I,ms,present, bno: ax ay az gx gy gz heading roll pitch qw qx qy qz lx ly lz temp calib,
 //                 lsm: temp gx gy gz ax ay az,  lis: mx my mz
@@ -1612,7 +1612,7 @@ static void printVaneCal() {
 // Tilt: BNO055 quaternion (absolute, from gravity) blended with the LSM gyro integral
 // (complementary filter, 0.5 s), so the tilt term isn't late either. `cfg sgyro 0` = BNO only.
 // Frames: sensor y runs along the vehicle (sign picked from gravity at `stab on`, vehicle upright),
-// the deck is turned `syaw` (default 30 deg) about it so body +x points at vane V1, exactly like
+// the deck is turned `syaw` (default -30 deg) about it so body +x points at vane V1, exactly like
 // the plotter's mount settings. Body: +z nose, +x toward V1, +y toward V2.
 // Errors:  tx = rotation about body x (nose toward -y is +), ty = rotation about body y (nose toward +x is +),
 //          absolute from gravity, minus the `stab level` trim;  roll = gyro-integrated since `stab on`.
@@ -1629,7 +1629,7 @@ struct StabCfg {
   float kp = 0.4f, kd = 0.20f, ki = 0.0f;        // tilt: vane deg per deg, per deg/s, per deg*s
                                                  // (stand 17 Dec: 1.0/0.15 oscillated at 1 Hz)
   float rkp = 0.15f, rkd = 0.02f, rki = 0.0f;    // roll (low: tiny roll inertia, see README)
-  float yaw = 30.0f;                             // deck yaw about the vehicle axis (deg)
+  float yaw = -30.0f;                            // deck yaw about the vehicle axis (deg): from above, IMU +x sits 30 deg from V1 toward V2
   float tiltmax = 40.0f;                         // neutral beyond this tilt (deg)
   float glpf = 25.0f;                            // gyro low-pass (Hz)
   float imax = 8.0f;                             // integrator limit (vane deg)

@@ -177,7 +177,7 @@ h2{font-size:13px;margin:0 0 10px;color:var(--mut);font-weight:600;text-transfor
 .s-OFF{color:var(--mut)}.s-IDLE{color:var(--acc)}.s-SWEEP,.s-HOLD,.s-PROFILE,.s-ZHOLD,.s-THOLD{color:var(--warn)}
 .chartwrap{position:relative;margin-top:10px}
 .vanewrap{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start}
-#vsvg{width:300px;max-width:100%;flex:0 0 auto}
+#vsvg{width:380px;max-width:100%;flex:0 0 auto}
 .vctl{flex:1;min-width:260px;display:grid;gap:8px}
 .vs{display:grid;grid-template-columns:92px 1fr 110px;gap:8px;align-items:center;font-size:13px}
 .vs .lab{color:var(--mut)}.vs .val{font-variant-numeric:tabular-nums;text-align:right}
@@ -296,7 +296,7 @@ input[type=number]{width:90px}input[type=range]{flex:1;min-width:160px;padding:0
 <section class="card">
  <h2>Vanes / servo test</h2>
  <div class="vanewrap">
-  <svg id="vsvg" viewBox="0 0 300 300" role="img" aria-label="Vane duct seen down the nose, with each vane's deflection"></svg>
+  <svg id="vsvg" viewBox="-66 -62 432 424" role="img" aria-label="Vanes seen from above, looking down from the nose: V1 right (+x), V2 top (+y), V3 left, V4 bottom, with each vane's deflection"></svg>
   <div class="vctl">
    <div class="row">
     <button id="v_on">Vanes on</button><button id="v_off">Vanes off</button>
@@ -471,7 +471,7 @@ input[type=number]{width:90px}input[type=range]{flex:1;min-width:160px;padding:0
     <label>ki<input id="g_rki" type="number" step="0.05" value="0"></label>
     <label>Tilt sign<select id="g_sign"><option>1</option><option>-1</option></select></label>
     <label>Roll sign<select id="g_rsign"><option>1</option><option>-1</option></select></label>
-    <label>Deck yaw °<input id="g_yaw" type="number" step="5" value="30"></label>
+    <label>Deck yaw °<input id="g_yaw" type="number" step="5" value="-30"></label>
    </div>
    <div class="row"><button id="g_apply">Apply gains</button><span class="note">units: vane ° per °, per °/s, per °·s</span></div>
    <div class="row">
@@ -824,10 +824,8 @@ function drawVanes() {
   let g = `<circle cx="${C}" cy="${C}" r="122" fill="none" stroke="#2a2f3a" stroke-width="14"/>
            <circle cx="${C}" cy="${C}" r="122" fill="none" stroke="#3a4456" stroke-width="2"/>
            <circle cx="${C}" cy="${C}" r="${R0 - 4}" fill="#222733" stroke="#3a4456"/>
-           <text x="${C}" y="${C + 4}" text-anchor="middle" font-size="10" fill="#8b93a3">hub</text>
-           <text x="${C + 146}" y="${C + 4}" text-anchor="end" font-size="10" fill="#e76624">+x</text>
-           <text x="${C}" y="${C - 132}" text-anchor="middle" font-size="10" fill="#00a888">+y</text>`;
-  let L = '';                              // labels go on after the thrust point
+           <text x="${C}" y="${C + 4}" text-anchor="middle" font-size="10" fill="#8b93a3">hub</text>`;
+  let L = `<text x="-62" y="-46" font-size="12" fill="#8b93a3">Seen from above (nose toward you)</text>`;   // labels go on after the vanes
   VANES.forEach((V, i) => {
     const a = V.ang * Math.PI / 180, ux = Math.cos(a), uy = -Math.sin(a);      // radial (screen y is down)
     const tx = uy, ty = -ux;              // tangential, counter-clockwise on screen (= +d trailing-edge side)
@@ -843,11 +841,16 @@ function drawVanes() {
     g += `<polygon points="${P(R0, 0)} ${P(R1, 0)} ${P(R1, w)} ${P(R0, w)}" fill="${col}" fill-opacity="${op}" stroke="${col}" stroke-width="1"/>`;
     g += `<line x1="${C + ux * R0}" y1="${C + uy * R0}" x2="${C + ux * R1}" y2="${C + uy * R1}" stroke="#e7e9ee" stroke-width="2.5" stroke-linecap="round"/>`;
 
-    // labels in the quadrant clockwise of each vane (clear of its deflection on either side)
-    const la = a + Math.PI / 4, lx = C + Math.cos(la) * 70, ly = C - Math.sin(la) * 70;
-    L += `<text x="${lx.toFixed(1)}" y="${(ly - 8).toFixed(1)}" text-anchor="middle" font-size="11" fill="#e7e9ee">V${V.n} <tspan fill="#8b93a3">${vpin(i)}</tspan></text>`;
-    L += `<text x="${lx.toFixed(1)}" y="${(ly + 5).toFixed(1)}" text-anchor="middle" font-size="11" fill="${col}">${d >= 0 ? '+' : ''}${d.toFixed(1)}°</text>`;
-    L += `<text x="${lx.toFixed(1)}" y="${(ly + 17).toFixed(1)}" text-anchor="middle" font-size="10" fill="#8b93a3">${vstate.us[i] || '—'} µs</text>`;
+    // number badge on the vane's own outer end; its readings just outside the ring, next to it
+    const bx = C + ux * 122, by = C + uy * 122, side = Math.abs(ux) > 0.5, right = ux > 0;
+    const X = side ? C + ux * 144 : C, Y = side ? C - 14 : uy < 0 ? C - 172 : C + 157;
+    const an = side ? (right ? 'start' : 'end') : 'middle', ax = V.ang % 180 ? '#00a888' : '#e76624';
+    const T = (dy, size, fill, t) => `<text x="${X.toFixed(1)}" y="${(Y + dy).toFixed(1)}" text-anchor="${an}" font-size="${size}" fill="${fill}">${t}</text>`;
+    const name = ['+x', '+y', '−x', '−y'][i], deg = (d >= 0 ? '+' : '') + d.toFixed(1) + '°', us = (vstate.us[i] || '—') + ' µs';
+    L += `<circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="16" fill="#e7e9ee" stroke="#0f1218" stroke-width="2"/>
+          <text x="${bx.toFixed(1)}" y="${(by + 5).toFixed(1)}" text-anchor="middle" font-size="14" font-weight="700" fill="#0f1218">V${V.n}</text>`;
+    L += side ? T(0, 14, ax, name) + T(17, 14, col, deg) + T(33, 12, '#8b93a3', us) + T(48, 12, '#8b93a3', vpin(i))
+              : T(0, 14, ax, `${name} <tspan fill="${col}">${deg}</tspan>`) + T(16, 12, '#8b93a3', `${us} · ${vpin(i)}`);
   });
   $('vsvg').innerHTML = g + L + tvLayer(C);
   $('tv_read').textContent = vstate.mode === 'TV' || tvs.drag
@@ -882,9 +885,12 @@ function tvSend() {                       // at most 10 commands/s while draggin
   const fire = () => { tvs.lastSend = Date.now(); tvs.pend = null; send(`tv ${tvs.x.toFixed(1)} ${tvs.y.toFixed(1)} ${tvs.r.toFixed(1)}`); };
   if (Date.now() - tvs.lastSend > 100) fire(); else if (!tvs.pend) tvs.pend = setTimeout(fire, 100);
 }
-function tvFromEvent(e) {
+function tvPoint(e) {                     // pointer position in drawing units
   const svg = $('vsvg'), pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
-  const q = pt.matrixTransform(svg.getScreenCTM().inverse());
+  return pt.matrixTransform(svg.getScreenCTM().inverse());
+}
+function tvFromEvent(e) {
+  const q = tvPoint(e);
   let x = (q.x - 150) / TV_R * lim(), y = -(q.y - 150) / TV_R * lim();
   const m = Math.hypot(x, y); if (m > lim()) { x *= lim() / m; y *= lim() / m; }
   if (Math.hypot(x, y) < 0.6) x = y = 0;  // snap to centre
@@ -894,6 +900,7 @@ function tvFromEvent(e) {
   const svg = $('vsvg');
   svg.addEventListener('pointerdown', e => {
     if (vstate.mode in VC_TEXT || vstate.mode === 'OFF') return;
+    const q = tvPoint(e); if (Math.hypot(q.x - 150, q.y - 150) > TV_R + 2) return;   // a click on a label must not move the vanes
     tvs.drag = true; svg.setPointerCapture(e.pointerId); tvFromEvent(e);
   });
   svg.addEventListener('pointermove', e => { if (tvs.drag) tvFromEvent(e); });
@@ -1470,7 +1477,7 @@ button.on{border-color:var(--acc);color:var(--acc)}
   </div>
   <div class="posectl">
    <label>Vehicle axis = sensor <select id="pose_up"><option>+y</option><option>-y</option><option>+z</option><option>-z</option><option>+x</option><option>-x</option></select></label>
-   <label>Deck yaw <input id="pose_yaw" type="number" step="5" value="30" style="width:56px">°</label>
+   <label>Deck yaw <input id="pose_yaw" type="number" step="5" value="-30" style="width:56px">°</label>
   </div>
  </aside>
 </div>
