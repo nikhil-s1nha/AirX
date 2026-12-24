@@ -10,7 +10,7 @@ Command-line flags still work and override anything here, but you should not nee
 MODE = "ab"
 
 # ---- stand ---------------------------------------------------------------------------------
-PORT = "/dev/cu.usbmodem11201"      # USB. For Wi-Fi: "socket://192.168.4.1:3333"
+PORT = "/dev/cu.usbmodem1201"      # USB. For Wi-Fi: "socket://192.168.4.1:3333"
 HOLD = 7.25                         # throttle during the test, percent (7.25 = 1450 us)
 TARGET = 8.0                        # lean to command, degrees
 DIRECTION = "v4"                    # v1..v4: which vane the stand leans toward
