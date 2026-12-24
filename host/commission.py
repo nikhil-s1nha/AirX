@@ -25,6 +25,7 @@ import datetime as dt
 import glob
 import json
 import os
+import re
 import select
 import sys
 import time
@@ -282,6 +283,30 @@ class Commission:
         self.gains[axis] = dict(kp=kp, kd=kd, edge_pass=last_pass, edge_fail=fail, edge_hold=hold)
         return kp, kd
 
+    def sweep(self, pairs, axis="x"):
+        """Run each (P, D) once, then print a table ranked by how close the hold gets to the target among clean runs."""
+        a = self.args
+        hold = a.holds[0]
+        print(f"\n== Sweep: {AXES[axis][1]} at Hold {hold:g} %, {len(pairs)} runs, {a.rest:g} s rests")
+        rows = []
+        for kp, kd in pairs:
+            m, row = self.run("sweep", axis, hold, kp, kd)
+            clean = (m["idle_sd"] <= CALM["shake"] and m["ring"] <= CALM["ring"] and m["hold_wob"] <= CALM["hold_sd"]
+                     and m["vane_hf"] <= CALM["chatter"] and m["sat"] <= CALM["sat"] and not m.get("flag"))
+            rows.append((kp, kd, m, clean))
+        print("\n  P      D     reach  held   wobble  shake  ring  chatter  at cap  verdict")
+        for kp, kd, m, clean in rows:
+            print(f"  {kp:<5g} {kd:<5g} {m['hold_mean'] / a.target * 100:4.0f}%  {m['hold_mean']:5.2f}  {m['hold_wob']:5.2f}   {m['idle_sd']:5.2f}  "
+                  f"{m['ring']:4.2f}  {m['vane_hf']:5.2f}   {m['sat'] * 100:4.0f}%   {'clean' if clean else 'NOT clean ' + str(m.get('flag') or '')}")
+        good = [r for r in rows if r[3]]
+        if good:
+            kp, kd, m, _ = max(good, key=lambda r: r[2]["hold_mean"])
+            print(f"\n  best clean run: P {kp:g} / D {kd:g}, holds {m['hold_mean']:.2f} deg ({m['hold_mean'] / a.target * 100:.0f} % of the target)")
+            self.gains[axis] = dict(kp=kp, kd=kd, edge_hold=hold)
+        else:
+            print("\n  no run was clean under the limits (shake <= %.2f, ring <= %.2f, wobble <= %.2f)" % (CALM["shake"], CALM["ring"], CALM["hold_sd"]))
+        return rows
+
     def judge(self, row):
         """You watch the stand and decide. The script gives no verdict here, only the numbers."""
         while True:
@@ -426,6 +451,7 @@ def main():
     ap.add_argument("--holds", default="7.25,8,9", help="thrust points, Hold %%, comma separated")
     ap.add_argument("--p-phase-d", type=float, default=0.05, help="guided mode: D while P is being raised (0 = none)")
     ap.add_argument("--start-p", type=float, default=0.0, help="skip edge-search steps below this P")
+    ap.add_argument("--sweep", help="run these P/D pairs once each and rank them, e.g. 'p8 d0.9, p10 d1.1'")
     ap.add_argument("--guided", action="store_true", help="you judge each run (calm / barely oscillating / wild) and it follows your P-then-D method")
     ap.add_argument("--quick", action="store_true", help="only the first Hold")
     ap.add_argument("--axes", default="x,y")
@@ -473,6 +499,14 @@ COMMISSIONING   rig: {args.rig}   Hold {', '.join(f'{h:g}' for h in args.holds)}
         return
     try:
         com.preflight()
+        if args.sweep:
+            pairs = [(float(a), float(b)) for a, b in re.findall(r"p\s*([\d.]+)\s*d\s*([\d.]+)", args.sweep.lower())]
+            if not pairs:
+                raise at.LinkError("--sweep needs pairs like 'p8 d0.9, p10 d1.1'")
+            if (getattr(link, 'pack_mv', None) or 0) > 15000:
+                com.pack_ok = True                       # the divider reads; use it for the battery pauses
+            com.sweep(pairs, args.axes[0])
+            return
         com.pack_stage()
         com.thrust_stage()
         for axis in args.axes:
