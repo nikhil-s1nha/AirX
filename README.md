@@ -74,7 +74,7 @@ that.
 
 - Commands are checked first in every loop pass. Log lines are sent in the background. If the link can't keep up, sensor lines are dropped and
   counted; `#` messages are kept.
-- A sensor read that takes longer than 5 ms is given up and the bus is reset. With torque control live, one failed read stops the run.
+- With torque control live, one failed sensor read stops the run. A sensor bus that hangs for good is ended by the watchdog (restart, motor off).
 - The watchdog (250 ms) is only fed while commands are being checked and, with the stabilizer on, the control step is running.
 
 ### One-time fault override (`override`, stand-3.8.0)
