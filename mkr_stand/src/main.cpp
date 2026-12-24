@@ -61,7 +61,7 @@ static const float    VDIV_RATIO      = 12.0f / 112.0f;
 static const float    V5_RATIO        = 6.8f / 16.8f;   // VIN -> 10k -> A2 -> 6.8k -> GND
 static const uint32_t V5_DIP_MV       = 4500;           // log a "5V DIP" event below this
 static const uint32_t LINK_BAUD       = 921600;
-#define FW_VERSION "stand-3.9.0-torque-tune"   // shown at boot and by `status`
+#define FW_VERSION "stand-3.9.1-torque-tune"   // shown at boot and by `status`
 
 #define PIN_ARM  A1
 #define PIN_VBAT A3
@@ -91,7 +91,6 @@ static LineBuf rx_buf[2];          // [0] = USB, [1] = Serial1 link
 
 enum State : uint8_t { ST_OFF, ST_IDLE, ST_SWEEP, ST_HOLD, ST_PROFILE, ST_ZHOLD, ST_THOLD };
 static const char *const STATE_NAME[] = {"OFF", "IDLE", "SWEEP", "HOLD", "PROFILE", "ZHOLD", "THOLD"};
-enum I2cEnd : uint8_t { I2C_GOOD, I2C_NACK, I2C_LATE };   // how an I2C transfer ended
 struct Gap { uint32_t last, max; };                 // loop timing, us
 static bool isRunning(State s) { return s == ST_SWEEP || s == ST_HOLD || s == ST_PROFILE || s == ST_ZHOLD || s == ST_THOLD; }
 
@@ -968,73 +967,31 @@ static void waitMs(uint32_t ms) {
   while (millis() - t0 < ms) wdtFeed();
 }
 
-// I2C with a time limit. The core's Wire calls wait forever on a stuck bus; these give up after I2C_MAX_US, reset the bus
-// and report a failed read. (Wire still sets the bus up and serves the VL53L0X library, which only runs while idle.)
-#define I2CM (SERCOM2->I2CM)                     // PERIPH_WIRE on the MKR Zero: SDA = D11, SCL = D12
-static const uint32_t I2C_MAX_US = 5000;         // longest read (46 bytes) takes ~1.2 ms, plus BNO055 clock stretching
-static uint32_t i2c_t0 = 0, i2c_max_us = 0, i2c_timeouts = 0, i2c_hold_ms = 0;
-static bool     i2c_held = false;                // SDA stuck low even after a reset: leave the bus alone for a while
-
-static void i2cReset() {
-  Wire.end();
-  pinMode(PIN_WIRE_SDA, INPUT_PULLUP);
-  pinMode(PIN_WIRE_SCL, INPUT_PULLUP);
-  delayMicroseconds(5);
-  if (!digitalRead(PIN_WIRE_SDA)) {              // a sensor is stuck mid-byte: clock it out, then STOP
-    for (int i = 0; i < 9; i++) {
-      digitalWrite(PIN_WIRE_SCL, LOW);  pinMode(PIN_WIRE_SCL, OUTPUT);       delayMicroseconds(5);
-      pinMode(PIN_WIRE_SCL, INPUT_PULLUP);                                   delayMicroseconds(5);
-    }
-    digitalWrite(PIN_WIRE_SDA, LOW);    pinMode(PIN_WIRE_SDA, OUTPUT);       delayMicroseconds(5);
-    pinMode(PIN_WIRE_SDA, INPUT_PULLUP);                                     delayMicroseconds(5);
-  }
-  i2c_held = !digitalRead(PIN_WIRE_SDA) || !digitalRead(PIN_WIRE_SCL);
-  i2c_hold_ms = millis();
-  Wire.begin();
-  Wire.setClock(400000);
-}
-static bool i2cLate() { return micros() - i2c_t0 > I2C_MAX_US; }
-static bool i2cSync() { while (I2CM.SYNCBUSY.reg) if (i2cLate()) return false; return true; }
-static bool i2cFlag() {                          // wait for the byte to finish; false = too late
-  while (!(I2CM.INTFLAG.reg & (SERCOM_I2CM_INTFLAG_MB | SERCOM_I2CM_INTFLAG_SB))) if (i2cLate()) return false;
-  return true;
-}
-static I2cEnd i2cRun(uint8_t addr, const uint8_t *w, uint8_t nw, uint8_t *b, uint8_t n) {
-  const uint16_t BAD = SERCOM_I2CM_STATUS_RXNACK | SERCOM_I2CM_STATUS_BUSERR | SERCOM_I2CM_STATUS_ARBLOST;
-  while ((I2CM.STATUS.reg & SERCOM_I2CM_STATUS_BUSSTATE_Msk) == SERCOM_I2CM_STATUS_BUSSTATE(3)) if (i2cLate()) return I2C_LATE;
-  I2CM.ADDR.reg = (uint32_t)addr << 1;
-  for (uint8_t i = 0;; i++) {                    // i = 0: the address, then each byte written
-    if (!i2cFlag()) return I2C_LATE;
-    if (I2CM.STATUS.reg & BAD) return I2C_NACK;
-    if (i == nw) break;
-    I2CM.DATA.reg = w[i];
-  }
-  if (!n) return I2C_GOOD;
-  I2CM.ADDR.reg = ((uint32_t)addr << 1) | 1;     // repeated start, read
-  for (uint8_t i = 0; i < n; i++) {
-    if (i) { I2CM.CTRLB.reg = SERCOM_I2CM_CTRLB_CMD(2); if (!i2cSync()) return I2C_LATE; }   // ACK, next byte
-    if (!i2cFlag()) return I2C_LATE;
-    if (!(I2CM.INTFLAG.reg & SERCOM_I2CM_INTFLAG_SB) || (I2CM.STATUS.reg & BAD)) return I2C_NACK;
-    b[i] = (uint8_t)I2CM.DATA.reg;
-  }
-  return I2C_GOOD;
-}
-static bool i2cXfer(uint8_t addr, const uint8_t *w, uint8_t nw, uint8_t *b, uint8_t n) {
-  if (i2c_held && millis() - i2c_hold_ms < 50) return false;
-  i2c_held = false;
-  i2c_t0 = micros();
-  I2cEnd e = i2cRun(addr, w, nw, b, n);
-  if (e != I2C_LATE) {                           // NACK + STOP: ends a read, ignored after a write
-    I2CM.CTRLB.reg = SERCOM_I2CM_CTRLB_ACKACT | SERCOM_I2CM_CTRLB_CMD(3);
-    if (!i2cSync()) e = I2C_LATE;
-  }
-  const uint32_t us = micros() - i2c_t0;
+// Sensor reads use the core's Wire calls. 3.9.0 had its own driver with a 5 ms limit: on the stand it timed out in bursts and
+// the BNO055 dropped out every 1-4 s, while Wire had run for hours without an error. A bus that hangs for good is left to the
+// watchdog (250 ms: reset, motor off).
+static uint32_t i2c_max_us = 0, i2c_fails = 0;   // slowest transfer, failed transfers (shown by `timing`)
+static bool i2cDone(uint32_t t0, bool ok) {
+  const uint32_t us = micros() - t0;
   if (us > i2c_max_us) i2c_max_us = us;
-  if (e == I2C_LATE) { i2c_timeouts++; i2cReset(); }
-  return e == I2C_GOOD;
+  if (!ok) i2c_fails++;
+  return ok;
 }
-static bool i2cWr(uint8_t addr, uint8_t reg, uint8_t val) { const uint8_t w[2] = {reg, val}; return i2cXfer(addr, w, 2, nullptr, 0); }
-static bool i2cRd(uint8_t addr, uint8_t reg, uint8_t *buf, uint8_t n) { return i2cXfer(addr, &reg, 1, buf, n); }
+static bool i2cWr(uint8_t addr, uint8_t reg, uint8_t val) {
+  const uint32_t t0 = micros();
+  Wire.beginTransmission(addr);
+  Wire.write(reg);
+  Wire.write(val);
+  return i2cDone(t0, Wire.endTransmission() == 0);
+}
+static bool i2cRd(uint8_t addr, uint8_t reg, uint8_t *buf, uint8_t n) {
+  const uint32_t t0 = micros();
+  Wire.beginTransmission(addr);
+  Wire.write(reg);
+  if (Wire.endTransmission(false) != 0 || Wire.requestFrom(addr, n) != n) return i2cDone(t0, false);
+  for (uint8_t i = 0; i < n; i++) buf[i] = (uint8_t)Wire.read();
+  return i2cDone(t0, true);
+}
 
 // The control step's raw IMU data, kept for the log so the sensors are read once per cycle, not twice.
 static uint8_t  ctl_bno[46], ctl_lsm[14];        // registers 0x08.. and 0x20..
@@ -1060,7 +1017,7 @@ static void timingReport() {
   outf("# TIMING longest gap: radio %lu us, control %lu us (0 = stab off)",
        (unsigned long)gap_rx.max, (unsigned long)gap_ctl.max);
   outf("# TIMING slowest part: %s %lu us; slowest I2C %lu us", lap_name, (unsigned long)lap_max, (unsigned long)i2c_max_us);
-  outf("# TIMING since boot: %lu I2C timeouts, %lu log lines dropped", (unsigned long)i2c_timeouts, (unsigned long)tx_drop);
+  outf("# TIMING since boot: %lu failed I2C transfers, %lu log lines dropped", (unsigned long)i2c_fails, (unsigned long)tx_drop);
 }
 static bool     ctl_share = false;               // the control step is reading everything the log wants
 static bool stab_on_flag();
@@ -2395,7 +2352,7 @@ static VL53L0X  tof_dev[2];
 #endif
 
 // Never ping a BNO055: see i2cScan().
-static bool i2cPing(uint8_t addr) { return i2cXfer(addr, nullptr, 0, nullptr, 0); }
+static bool i2cPing(uint8_t addr) { Wire.beginTransmission(addr); return Wire.endTransmission() == 0; }
 // I2C scan: who answers, with the names this build expects
 static void i2cScan(const char *tag) {
   char b[200]; int n = snprintf(b, sizeof b, "# %s I2C:", tag); int cnt = 0;
