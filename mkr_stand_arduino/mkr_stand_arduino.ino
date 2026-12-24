@@ -61,7 +61,7 @@ static const float    VDIV_RATIO      = 4.7f / 51.7f;   // 47k top / 4.7k bottom
 static const float    V5_RATIO        = 6.8f / 16.8f;   // VIN -> 10k -> A2 -> 6.8k -> GND
 static const uint32_t V5_DIP_MV       = 4500;           // log a "5V DIP" event below this
 static const uint32_t LINK_BAUD       = 921600;
-#define FW_VERSION "stand-3.9.1-torque-tune"   // shown at boot and by `status`
+#define FW_VERSION "stand-3.9.2-torque-tune"   // shown at boot and by `status`
 
 #define PIN_ARM  A1
 #define PIN_VBAT A3
