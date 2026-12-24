@@ -25,5 +25,9 @@ int main() {
   assert(test.finalCount == 0 && test.limitedCount == 0 && test.pastUprightDeg == 0);
   test.active = false;
   assert(test.target(10500) == 0 && !test.record(10500, 2, 1));
+  test.start(20000, 0, 8.0f, 1, -1.0f);   // toward V4: body-y axis, negative sign
+  assert(test.axis == 1 && test.sign == -1.0f && test.targetDeg == 8.0f && test.target(21500) == 8.0f);
+  test.start(30000, 0);                  // defaults stay V1 / 2 deg
+  assert(test.axis == 0 && test.sign == 1.0f && test.targetDeg == 2.0f);
   std::cout << "PASS: timing across clock wrap, measured peak, return error, limiter, cancellation and restart\n";
 }

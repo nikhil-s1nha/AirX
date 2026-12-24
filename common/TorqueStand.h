@@ -5,21 +5,21 @@
 namespace airx {
 enum Mode { Legacy=0,Physics=1,Lookup=2 };
 struct Params {
-  float kpx=.2223f,kdx=.1482f,kpy=.2223f,kdy=.1482f,kdz=.005f;
+  float kpx=6.75f,kdx=.585f,kpy=1.0f,kdy=.5f,kdz=.005f;
   float L=.170f,radius=.0215f,rho=1.225f,area=.00105f,slope=2.46f,eta=.9f;
   float vref=47.5f,tref=14.2f,minThrust=.5f,maxThrust=60.0f;
-  float angleLimit=10.0f,linearLimit=15.0f,motorTau=.12f,previewThrust=14.2f;
+  float angleLimit=40.0f,linearLimit=45.0f,motorTau=.12f,previewThrust=14.2f;
   // Repository convention: +mechanical vane angle makes NEGATIVE tangential force.
   float forceSign=-1;
 };
 struct Key { const char *name;float Params::*member;float lo,hi; };
 inline const Key *keys(size_t &n) {
   static const Key list[]={
-    {"tkpx",&Params::kpx,0,2},{"tkdx",&Params::kdx,0,1},{"tkpy",&Params::kpy,0,2},{"tkdy",&Params::kdy,0,1},{"tkdz",&Params::kdz,0,.1f},
+    {"tkpx",&Params::kpx,0,20},{"tkdx",&Params::kdx,0,5},{"tkpy",&Params::kpy,0,20},{"tkdy",&Params::kdy,0,5},{"tkdz",&Params::kdz,0,.1f},
     {"tlever",&Params::L,.02f,.5f},{"trad",&Params::radius,.003f,.06f},{"trho",&Params::rho,.5f,2},
     {"tarea",&Params::area,.0001f,.01f},{"tslope",&Params::slope,.1f,8},{"teta",&Params::eta,.05f,1},
     {"tvref",&Params::vref,5,150},{"ttref",&Params::tref,1,60},{"ttmin",&Params::minThrust,.1f,20},{"ttmax",&Params::maxThrust,1,100},
-    {"tlimit",&Params::angleLimit,1,20},{"tlinear",&Params::linearLimit,1,22},{"ttau",&Params::motorTau,.01f,1},
+    {"tlimit",&Params::angleLimit,1,45},{"tlinear",&Params::linearLimit,1,45},{"ttau",&Params::motorTau,.01f,1},
     {"tpreview",&Params::previewThrust,1,60},{"tforce",&Params::forceSign,-1,1}
   };n=sizeof(list)/sizeof(list[0]);return list;
 }

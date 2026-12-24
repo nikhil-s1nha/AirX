@@ -1,16 +1,116 @@
 # AirX stand-3.0 torque-control release
 
-**Start with [TEST_STAND.md](TEST_STAND.md).** This release adds selectable SI torque control, physics/lookup force inversion, acknowledged tuning controls, gyro zeroing and complete-table staging. Your servo calibration and port map are preserved. Safety checks and XIAO link-loss STOP are enabled by default; the older descriptions of disabled defaults below describe the upstream stand-2.18 behavior. A separate constrained-stand build omits only the A1 switch requirement when that switch is not fitted.
+**Start with [TEST_STAND.md](TEST_STAND.md).** This release adds selectable SI torque control, physics/lookup force inversion, acknowledged tuning controls, gyro zeroing and complete-table staging. Your servo calibration and port map are preserved. **Read [What is actually on the stand](#what-is-actually-on-the-stand) before flashing:** it lists what is missing from the rig and what that means.
 
 The [radio flasher for macOS](downloads/AirX-radio-mac.zip), [firmware binaries](firmware/), [build report](BUILD_REPORT.md), [offline tuning interface](tools/torque_control/) and [simulation results](modeling/) are included.
+
+## What is actually on the stand
+
+As of 24 December 2026. Where another section or file disagrees with this table, this table is right.
+
+| Item | On the rig | What the code does | What that means |
+|---|---|---|---|
+| Arming switch (A1) | **Not fitted** | Not required by default since stand-3.7.3 (`REQUIRE_ARM_SWITCH 0`) | Nothing physical has to be switched on before a run. Older source and the `mkr-arm` build refuse every run with "arm switch is OFF" |
+| Pack voltage divider (A3) | Wired: pack+ → 47k → A3 → 4.7k → GND | Ignored until `cfg vsense 1` | Once on, `status` and the thrust model use the pack reading. **Low voltage still doesn't stop the motor** by default. Use a LiPo alarm on every powered run |
+| 5 V divider, MKR (A2) | **Not wired** | `5V DIP MKR` messages off by default since stand-3.7.1 | Brown-outs aren't measured. The number in `status` and the logs is meaningless |
+| 5 V divider, XIAO (D1) | **Not wired** | `5V DIP XIAO` messages off by default | Same |
+| Radio | XIAO **ESP32-C3** | C3 and C6 both supported | Build for `XIAO_ESP32C3`; C6 images won't run on it |
+| BNO055 and LSM6DSOX | Fitted, sensor +y toward the nose | Deck angle `syaw` = **-30°** | IMU +x sits 30° from V1 toward V2, seen from above. Measured by hand, so it could be several degrees off |
+| LIS3MDL magnetometer | **Not detected** | Optional | No magnetometer data. The stabilizer doesn't use it |
+| 2 x VL53L0X (ToF) | Fitted, both working | Supported | Zero them after each restart |
+| Load cell (HX711) | Not in use | `USE_HX711 0` | No thrust measurement: thrust figures are modeled |
+| Vane servos | V1 D3, V2 D4, V3 D2, V4 D5 | Same, with the calibrated pulses built in | From above, V1 (+x), V2 (+y), V3 (-x), V4 (-y) run counterclockwise |
+
+### Building for this stand
+
+Since stand-3.7.3 a default build is right for this stand (no arming switch):
+
+- **Arduino CLI:** `python3 tools/build_release.py --target mkr-stand`, which writes to `build/mkr-stand/`. For the radio, use `--target xiao-c3`.
+- **PlatformIO:** `pio run -t upload` in `mkr_stand/`, which now picks `mkrzero_stand_no_switch`.
+- **Arduino IDE:** open `mkr_stand_arduino/mkr_stand_arduino.ino` and upload it as is.
+
+**If you fit an arming switch on A1**, build with `REQUIRE_ARM_SWITCH 1`: `--target mkr-arm` in the build script, `-e mkrzero` in PlatformIO,
+or change the `#define` in the sketch for the IDE. The switch must then be seen OFF and then ON before a run.
+
+**Don't flash the prebuilt images in `firmware/`.** They are stand-3.0. They predate the BNO055 startup fix, the false link-timeout fix,
+the -30° deck angle and the voltage defaults, so on this rig they give a wrong tilt direction and refuse runs on a floating A3 reading.
+
+### What can stop the fan
+
+There is no arming switch and no low-battery stop. What's left:
+
+- **STOP** in the panel (or Space / Esc), `stop`, or `off`.
+- **Closing or reloading the panel tab:** the page sends STOP. **Switching to another tab or window does not stop it** (since stand-3.8.0).
+- **Losing the panel** (Wi-Fi drop, laptop asleep): the XIAO sends STOP after 0.8 s without hearing from the page. `override` can't change this.
+  Phones suspend a browser you switch away from, so there it stops too.
+- **Losing the link:** the MKR stops the motor after 1 s without a line (`fault off link` turns this off). Torque live mode has its own 1 s limit that can't be turned off.
+
+### USB ground station (second XIAO ESP32C3)
+
+```
+stand (MKR + XIAO)  ~~ Wi-Fi ~~  ground XIAO  -- USB --  laptop (its own Wi-Fi stays on the internet)
+```
+
+The laptop has no wire to the stand, so the stand's 5 V can't flow back into its USB port. **Wire nothing from the ground XIAO to the stand,**
+not even GND. The stand's XIAO needs no new firmware.
+
+1. Fit the U.FL antenna to the second XIAO. Flash `xiao_ground/xiao_ground.ino` (board XIAO_ESP32C3, USB CDC On Boot: Enabled).
+2. Disconnect phones and laptops from `EDF-STAND`: it takes one device, and that is now the ground XIAO.
+3. Run `python3 host/ground_station.py`. The panel opens at http://localhost:8080. `--log run.log` also saves every line.
+
+- **What stops the motor:** closing the panel, ending the program, laptop sleep or pulling USB (STOP after about 1 s), and losing the radio link
+  (the MKR's own 1 s timeout). `cfg hb 0` and `fault off link` are refused here.
+- **While the link is down** commands are refused, not queued. If one was sent just before the link died, the ground XIAO restarts to discard it.
+- **Only this panel can send commands.** Other web pages open on the laptop are refused.
+- **Not carried over:** the stand XIAO's own 5 V reading and boot messages.
+- **Without the program:** any serial terminal shows the telemetry. Runs need `hb` sent 5 times a second. `gnd` shows the link status.
+- If you change the Wi-Fi name or password in `xiao_bridge.ino`, change it in `xiao_ground.ino` too.
+
+### Loop timing (`timing`, stand-3.9.0)
+
+After every run the log shows the longest time between two radio checks, the longest time between two control steps, the slowest part of the
+loop, and the slowest sensor read. `timing` prints it at any time, `timing reset` starts over. Aim: control close to 10,000 us, radio well below
+that.
+
+- Commands are checked first in every loop pass. Log lines are sent in the background. If the link can't keep up, sensor lines are dropped and
+  counted; `#` messages are kept.
+- With torque control live, one failed sensor read stops the run. A sensor bus that hangs for good is ended by the watchdog (restart, motor off).
+- The watchdog (250 ms) is only fed while commands are being checked and, with the stabilizer on, the control step is running.
+
+### One-time fault override (`override`, stand-3.8.0)
+
+Name the faults to ignore in the panel's Log card, for example `override tilt` or `override lv imu`. The **next run** ignores those and only
+those. Typed during a run, it covers that run. A second `override` adds to the first. The panel shows a red banner listing them.
+
+| Name | Fault | With the override |
+|---|---|---|
+| `lv` | Low pack | The run starts and carries on |
+| `arm` | Arming switch | The run starts and carries on |
+| `tilt` | Tilt limit | The stabilizer keeps steering |
+| `imu` | IMU read failure | The vanes go neutral, the fan keeps running |
+| `model` | Torque model out of range | The vanes go neutral, the fan keeps running |
+| `late` | Control loop late | Carries on |
+
+- **There is no "everything" override.** Plain `override` and `override all` only list the names.
+- **A lost link always stops the motor**, on the Wi-Fi side and on the cable between the boards. So do STOP, OFF and closing the panel.
+- **What it can't skip, it says:** the log shows `OVERRIDE can't skip: ...` with the reason. `override link` (or `wifi`, `esc`, `zero`, `thold` ...)
+  answers `can't override`. If any name is wrong, nothing is armed.
+- **It works once.** It ends with that run, or with STOP, OFF, `override off`, a restart, or 120 s without a run starting.
+- **It doesn't skip** the 3 s ESC arming wait, the setup steps for torque live mode (such as the gyro zero), or the height holds' own sensor
+  and vibration aborts, because their throttle is computed from those sensors.
+
+### Power cut
+
+All of the stops above depend on software and the ESC signal. **Have a way to cut motor power by hand** before every powered run. Older sections call this
+the ARM plug; check that yours is fitted and within reach.
 
 The earlier firmware history and operating reference follow.
 
 # ESC stand test: staircase throttle sweep
 
-Steps the ESC throttle on **A5** from **5 % to 10 % duty** (1000 → 2000 µs at 50 Hz) and holds **1 s at each level**. It's driven from a laptop over the XIAO ESP32C6 link.
+Steps the ESC throttle on **A5** from **5 % to 10 % duty** (1000 → 2000 µs at 50 Hz) and holds **1 s at each level**. It's driven from a laptop over the XIAO link (an ESP32-C3 on this stand).
 
-**Status:** written against `firmware_wiring_handoff.md` (6 Dec 2026). It has been syntax-checked only and has **not been run on hardware**. Do the first run with the prop/fan restrained, the arming switch in reach, and the ARM plug as the real kill.
+**Status:** written against `firmware_wiring_handoff.md` (6 Dec 2026). It has since been flashed and run on the stand at low throttle. Keep the rig restrained and a hand-operated motor power cut in reach: this stand has no arming switch.
 
 ## Files
 
@@ -18,6 +118,8 @@ Steps the ESC throttle on **A5** from **5 % to 10 % duty** (1000 → 2000 µs at
 |---|---|
 | `mkr_stand/` | PlatformIO project for the MKR Zero (`pio run -t upload`) |
 | `mkr_stand_arduino/mkr_stand_arduino.ino` | Same MKR firmware as a single Arduino IDE sketch (board: Arduino MKRZERO) |
+| `xiao_ground/xiao_ground.ino` | Second XIAO ESP32C3 at the laptop: stand Wi-Fi to USB, see "USB ground station" |
+| `host/ground_station.py` | Laptop side of it: the panel and plotter at http://localhost:8080 |
 | `xiao_bridge/xiao_bridge.ino` | XIAO ESP32C3 (or C6) sketch: Wi-Fi, wired USB bridge, or ESP-NOW air/ground. On the C3, fit the U.FL antenna and an external status LED on D10 |
 | `host/stand_host.py` | Laptop script: heartbeat, CSV log, Ctrl-C = stop |
 
@@ -50,11 +152,11 @@ For the first spin-up, cap it: `cfg end 7`.
 ## Browser control panel (Wi-Fi mode)
 
 Join **EDF-STAND** and open **http://192.168.4.1**. The panel has:
-- live state, throttle (µs and %), step, pack voltage and arming switch;
+- live state, throttle (µs and %), step, pack voltage and arming switch (on this stand the voltage tiles read "check off" and the switch always reads OFF);
 - a big STOP button (also the **Space** or **Esc** key), plus ON, Start sweep, OFF and Status;
 - a slider to hold one level, the sweep settings, a log of every MKR event, and a box for raw commands.
 
-Safety: the page polls the XIAO 5 times a second, and the XIAO turns those polls into heartbeats for the MKR. If the polls stop for 0.8 s (tab closed or hidden, laptop asleep, Wi-Fi dropped), the XIAO sends STOP. The page also sends STOP itself when it's hidden or closed during a run. Keep the tab visible while running. The browser panel doesn't save a CSV; use `stand_host.py` when you need a log file. The two can't run at once from two devices, because the network takes one device at a time.
+Safety: the page polls the XIAO 5 times a second, and the XIAO turns those polls into heartbeats for the MKR. If the polls stop for 0.8 s (tab closed, laptop asleep, Wi-Fi dropped), the XIAO sends STOP. The page also sends STOP itself when it's closed. In a hidden tab a background worker keeps the polls going, so switching tabs is fine. The browser panel doesn't save a CSV; use `stand_host.py` when you need a log file. The two can't run at once from two devices, because the network takes one device at a time.
 
 ## Height hold on the rail (Z-hold, throttle only)
 
@@ -119,7 +221,7 @@ The biggest unknown is fan vibration that changes the accelerometer reading with
 
 **Simulator:** `tools/zhold_sim` runs the same estimator and controller code against a rail model with friction, fan lag, and wrong thrust figures, sensor bias and vibration. Build it with `g++ -O2 -std=c++17 -o sim sim.cpp -lm && ./sim`. Over 200 noisy runs per case it never reached the top stop (worst 346 mm), and the worst landing was 0.54 m/s. Hold accuracy was 30–150 mm, depending on how much the vibration bias shifts with throttle. Put your own numbers into its cases.
 
-**If Z-hold refuses with "hover throttle above the cap":** the thrust model scales with pack voltage as (V/22.4)^1.611. A floating A3 (no divider fitted) often reads 10–14 V, which makes the model think the pack is nearly flat. Send `cfg vsense 0` to ignore A3: the model then uses 22.4 V, and the low-voltage check is off. Use `cfg vsense 1` once the divider is wired. If the pack really is that low, the refusal is right.
+**If Z-hold refuses with "hover throttle above the cap":** the thrust model scales with pack voltage as (V/22.4)^1.611. A floating A3 (no divider fitted) often reads 10–14 V, which makes the model think the pack is nearly flat. A3 is therefore ignored by default since stand-3.7.1: the model uses 22.4 V, and the low-voltage check is off. On older firmware send `cfg vsense 0`. Use `cfg vsense 1` once the divider is wired. If the pack really is that low, the refusal is right.
 
 **Vibration and liftoff detection (stand-2.0, after the first hover log):** the first two Z-hold attempts never left the floor. Both aborted at PRELOAD with "lifted during preload", but the vehicle hadn't moved: the **fan's once-per-revolution shake was aliasing** into the accelerometer.
 - **The rotor frequency:** the rotor turns at about 140 Hz at 1262 µs, and approaches 200 Hz around 0.33–0.37 throttle. Sampled at 200 Hz (the control loop) or 100 Hz (the plot stream), that folds down to 42 Hz, then to **2–8 Hz**, where it looks exactly like real motion.
@@ -228,9 +330,11 @@ Plays the stand_profile_sim curve (8 Dec) on the ESC. Use the panel's **Run prof
 
 Thrust then appears as a second chart.
 
-**Low-voltage stop:** the original sketch aborted below 3.4 V per cell under load. Here that's the general LV check, which is off by default. Turn it on with `cfg lv 20400` once the balance-lead divider is fitted.
+**Low-voltage stop:** the original sketch aborted below 3.4 V per cell under load. Here that's the general LV check, which is off by default. The A3 divider is fitted: check it against a meter, then turn it on with `cfg vsense 1` and then `cfg lv 20400`.
 
 ## 5 V rail monitor (brown-out hunting)
+
+**Not wired on this stand yet**, so both `5V DIP` messages are off by default and the panel shows "check off".
 
 Each board needs a divider on its 5 V input (both 10 kΩ top, 6.8 kΩ bottom; 5.5 V gives 2.2 V at the pin):
 
@@ -243,8 +347,8 @@ A2 is the M5 release-wire input, so it's free for the stand test.
 
 How the readings are reported:
 - **Sampling:** the MKR samples every 2 ms and the XIAO every 1 ms. Each keeps the lowest reading since its last report, so short dips show up.
-- **Panel:** shows each board's 5 V as "now (min)", in red when the minimum is under 4.5 V.
-- **Log:** a `5V DIP` line appears in the log under 4.5 V (at most once a second per board), plus a line whenever either board restarts. The MKR's `BOOT` line and the XIAO's `XIAO BOOT … reset=` line say why: `BOD33`/`POR` on the MKR, `BROWNOUT` on the XIAO.
+- **Panel:** once the check is ticked in the Log card, shows each board's 5 V as "now (min)", in red when the minimum is under 4.5 V.
+- **Log:** with `fault on v5dip` / `fault on xdip`, a `5V DIP` line appears in the log under 4.5 V (at most once a second per board), plus a line whenever either board restarts. The MKR's `BOOT` line and the XIAO's `XIAO BOOT … reset=` line say why: `BOD33`/`POR` on the MKR, `BROWNOUT` on the XIAO.
 - **Download CSV** saves everything the panel has seen since the page was opened.
 - **Telemetry:** `T` lines now carry two extra fields, `v5_mV` and `v5min_mV`. `stand_host.py` logs them.
 
@@ -260,7 +364,7 @@ python host/stand_host.py socket://192.168.4.1:3333 --auto   # on → 3.5 s arm 
 python host/stand_host.py COM7                               # wired options instead
 ```
 
-Interactive sequence: `status`, `on` (wait about 3 s for the ESC arming beeps), arming switch ON, `sweep`. `stop` or Ctrl-C goes back to 1000 µs, and `off` stops the pulses.
+Interactive sequence: `status`, `on` (wait about 3 s for the ESC arming beeps), arming switch ON if one is fitted, `sweep`. `stop` or Ctrl-C goes back to 1000 µs, and `off` stops the pulses.
 
 The log is a CSV with one row per line from the MKR:
 - `T`: 10 Hz telemetry (state, step, µs, duty, pack mV, arming switch);
@@ -269,41 +373,45 @@ The log is a CSV with one row per line from the MKR:
 
 ## Commands (MKR)
 
-`on`, `sweep`, `hold <pct>`, `stop` / `x`, `off`, `status`, `cfg <key> <value>`, `rate <hz>`, `vanes on|off`, `vanehz <hz>`, `hb`, `help`. A Ctrl-C (0x03) or ESC (0x1B) byte also stops immediately.
+`on`, `sweep`, `hold <pct>`, `stop` / `x`, `off`, `status`, `cfg <key> <value>`, `rate <hz>`, `vanes on|off`, `vanehz <hz>`, `override <faults>`, `hb`, `help`. A Ctrl-C (0x03) or ESC (0x1B) byte also stops immediately.
 
 ## Safety behaviour
 
-**Checks are OFF by default** (`SAFETY_CHECKS 0` in the MKR sketch, `STOP_ON_LINK_LOSS 0` in the XIAO sketch), for a plain ESC → EDF stand test:
-- no arming-switch check;
-- no low-voltage check;
-- no heartbeat timeout;
-- no automatic STOP when the panel or Wi-Fi goes away.
+**Defaults in this release** (`SAFETY_CHECKS 1` in the MKR sketch, `STOP_ON_LINK_LOSS 1` in the XIAO sketch):
 
-A sweep still ends by itself at 1000 µs, but **a Hold runs until you press STOP**, and so does a sweep if the laptop dies mid-run. Keep the ARM plug in reach. Set both switches to 1 to restore everything listed below.
+| Check | Default | On this stand |
+|---|---|---|
+| Heartbeat timeout, 1 s | on | on |
+| STOP when the panel or Wi-Fi goes away | on | on |
+| Arming switch | off since stand-3.7.3 | **off**, none fitted |
+| Low pack voltage | off since stand-3.7.1 | **off**, no divider fitted |
 
-With checks ON:
+A sweep ends by itself at 1000 µs. **A Hold runs until you press STOP** or one of the link checks trips.
+With `SAFETY_CHECKS 0` and `STOP_ON_LINK_LOSS 0`, as in the original stand-2.18, a Hold also keeps running if the laptop dies.
+
+How it behaves:
 
 - **Boot:** A5 is held low as plain GPIO, with no pulses until `on`. Each boot starts in OFF, whatever the reset cause (the cause is printed).
 - **Pulse width:** hard-clamped to 1000–2000 µs whatever the config says. Changes land on a PWM frame boundary through the buffered CCB register.
 - **Before a run** (`sweep` or `hold`), all of these must be true:
   - pulses have been on at 1000 µs for at least 3 s;
-  - the arming switch (A1) is ON **and** has been seen OFF since boot;
-  - the pack voltage is not under the LV limit.
+  - the arming switch (A1) is ON **and** has been seen OFF since boot (only with `REQUIRE_ARM_SWITCH 1`);
+  - the pack voltage is not under the LV limit (only with `cfg vsense 1` and `fault on lv`).
 - **During a run**, it drops to 1000 µs if:
   - there's no line from the host for 1 s (heartbeat; the script sends `hb` every 200 ms);
-  - the arming switch goes OFF;
-  - the pack stays below 19.8 V for 1 s (only if A3 reads above 5 V, meaning the divider is fitted).
+  - the arming switch goes OFF (only with `REQUIRE_ARM_SWITCH 1`);
+  - the pack stays below 19.8 V for 1 s (only with `cfg vsense 1` and `fault on lv`).
 - **`off` while running:** 1000 µs for 0.5 s, then pulses stop.
 - **Watchdog:** 250 ms. After a reset, the MKR comes up in OFF with A5 low.
 - **No full-throttle-at-boot path:** there's no ESC throttle-range calibration in this firmware.
 
-**Using a plain serial terminal?** Send `cfg hb 0` first, or a run will abort after 1 s with no heartbeat. Only do this on the wired link with the switch in reach.
+**Using a plain serial terminal?** Send `cfg hb 0` first, or a run will abort after 1 s with no heartbeat. Only do this on the wired link with a motor power cut in reach.
 
-**No arming switch on the stand?** Build with `-DREQUIRE_ARM_SWITCH=0` in `platformio.ini`.
+**No arming switch, as on this stand?** See [Building for this stand](#building-for-this-stand).
 
 ## Choices to know about
 
-- **Vanes:** off by default. `vanes on` holds all four at 1500 µs (not the calibrated centres, which don't exist until B3), at **50 Hz** rather than 330 Hz until B3 confirms the DS-239MG.
+- **Vanes:** off by default. `vanes on` holds each vane at its calibrated neutral (V1 1320, V2 1409, V3 1589, V4 1699 µs), at **50 Hz** rather than 330 Hz until B3 confirms the DS-239MG.
 - **Watchdog:** 250 ms, not the handoff's 50 ms. USB CDC writes can stall briefly on a bench sketch.
 - **BOD33:** not configured here. It's left at the board's fuse setting.
 - **Buzzer:** A0 is held low, because the buzzer type is still open.
@@ -318,7 +426,7 @@ Check these on a scope with the ESC unplugged:
 2. After `on`, A5 shows 1000 µs at 20 ms period.
 3. `hold 7.5` gives 1500 µs.
 4. Pulling the USB/link with a `hold` active returns to 1000 µs within about 1 s.
-5. `vanes on` gives 1500 µs on D2–D5.
+5. `vanes on` gives 1320 µs on D3 (V1), 1409 on D4 (V2), 1589 on D2 (V3) and 1699 on D5 (V4).
 
 
 ## Vane / servo test (stand-2.4, direct drive)
@@ -625,6 +733,10 @@ At 50 Hz the frame wait alone averages 10 ms (0–20); `vanehz 330` cuts it to ~
 
 ## Fault / warning switches (`fault`, panel: Log card) — stand-2.16
 
+**Voltage checks are off by default** (stand-3.7.1), so nothing watches the battery. The pack divider is
+wired, the 5 V dividers are not. Use a separate LiPo alarm. Once a divider is checked against a meter: `cfg vsense 1` and `fault on lv` for the
+pack, `fault on v5dip` and `fault on xdip` for the two 5 V rails. These reset on restart; change the defaults in the code to keep them.
+
 Untick a category in the Log card (or `fault off <name>`) to stop it. Warnings you switch off are remembered in that
 browser and re-sent when the page opens (the boards forget on reset), and they're also hidden from the log view,
 including the history the XIAO replays to a new page. The full CSV / raw log still records everything.
@@ -638,7 +750,6 @@ including the history the XIAO replays to a new page. The full CSV / raw log sti
 | `thold` | "THOLD above the ceiling" | message (it is still pulled down) |
 | `tof` | ToF wiring notes at start-up / `tof init` | message |
 | `link` | heartbeat abort: stops the motor if the panel / Wi-Fi is quiet for 1 s (`cfg hb`) | **abort** |
-| `lv` | low-pack refusal / abort (`cfg lv`): needs a working pack reading | **abort** |
 
 `fault` lists them; `fault off all` / `fault on all` switch the messages only; link and lv change only when named (the
-panel asks before switching them on). Off by default on this build (SAFETY_CHECKS 0).
+panel asks before switching them on). On this build `link` is on by default and `lv` is off.
