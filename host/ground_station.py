@@ -42,7 +42,16 @@ class Port:
         if path.startswith("socket://"):                         # e.g. the tuner's plotter mirror
             import socket
             host, _, prt = path[len("socket://"):].partition(":")
-            self.sock = socket.create_connection((host, int(prt or 3333)), timeout=5)
+            end = time.monotonic() + 300
+            while True:                                          # the tuner opens this only after you type GO
+                try:
+                    self.sock = socket.create_connection((host, int(prt or 3333)), timeout=5)
+                    break
+                except OSError:
+                    if time.monotonic() > end:
+                        raise
+                    print("waiting for the tuner to start its run (type GO there) ...", flush=True)
+                    time.sleep(2)
             self.sock.setblocking(False)
             return
         if os.name == "nt":
