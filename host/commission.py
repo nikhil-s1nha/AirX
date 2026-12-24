@@ -290,57 +290,71 @@ class Commission:
                 return got
 
     def guided_axis(self, axis):
-        """Your method: P up with D (almost) off until it barely oscillates, then raise D to smooth it, then back P off."""
+        """Your method, repeated: P up (D low) until it barely oscillates, D up until it smooths, then P up again."""
         a = self.args
-        hold, d0 = a.holds[0], a.p_phase_d
+        hold = a.holds[0]
         print(f"\n== 4. Guided tuning: {AXES[axis][1]} at Hold {hold:g} %")
-        print(f"  Step 1: D is held at {d0:g} while P goes up. Watch the stand; say when it BARELY oscillates.")
-        print("  If it is wild, P goes back down between the last good P and that one.")
-        print("  Step 2: with P frozen there, D goes up until it smooths out. Step 3: P is backed off a little for margin.")
-        print("  Numbers to look at each run: shake-before (stand shaking before the lean), wobble (shaking while held), ring (after the return).")
-        lo, hi, kp, tries = None, None, 2.0, 0
-        barely = None
-        while barely is None and tries < 14:
-            tries += 1
-            m, row = self.run("guided P", axis, hold, kp, d0)
-            j = self.judge(row)
-            if j == "q":
-                return None
-            if j == "b":
-                barely = kp
-            elif j == "c":
-                lo = kp
-                kp = round(kp * 1.25, 2) if hi is None else round((kp + hi) / 2, 2)
-            else:
-                hi = kp
-                kp = round(hi * 0.8, 2) if lo is None else round((lo + hi) / 2, 2)
-            if barely is None and lo is not None and hi is not None and hi - lo < 0.4:
-                barely = hi
-                print(f"  P {lo:g} was fine and P {hi:g} was wild: taking P {hi:g} as the barely-oscillating point")
-            if kp > 20:
-                self.notes.append(f"{axis.upper()}: no oscillation up to P 20")
-                return None
-        if barely is None:
-            print("  no barely-oscillating point found")
-            return None
-        print(f"\n  P {barely:g} barely oscillates with D {d0:g}. Now D goes up with P frozen.")
-        kd, prev, best_kd = max(0.1, round(d0 * 1.4, 3)), d0, None
-        for step in range(9):
-            m, row = self.run("guided D", axis, hold, barely, kd)
-            j = self.judge(row)
-            if j == "q":
-                return None
-            if j == "c":
-                best_kd = kd
+        print("  Round 1: D stays small while P goes up. Say b when it BARELY oscillates (o = wild: P steps back).")
+        print("  Then P freezes and D goes up until you say c (smooth). Then you can push P higher with that D and repeat.")
+        print("  Numbers to look at each run: shake-before (shaking before the lean), wobble (shaking while held), ring (after the return).")
+        d_floor, kp_start, result, rnd = a.p_phase_d, 2.0, None, 0
+        while True:
+            rnd += 1
+            lo, hi, kp, tries, barely = None, None, kp_start, 0, None
+            print(f"\n  -- round {rnd}: raising P with D {d_floor:g}")
+            while barely is None and tries < 14:
+                tries += 1
+                m, row = self.run(f"guided P r{rnd}", axis, hold, kp, d_floor)
+                j = self.judge(row)
+                if j == "q":
+                    return self._finish_guided(axis, hold, result)
+                if j == "b":
+                    barely = kp
+                elif j == "c":
+                    lo = kp
+                    kp = round(kp * 1.25, 2) if hi is None else round((kp + hi) / 2, 2)
+                else:
+                    hi = kp
+                    kp = round(hi * 0.8, 2) if lo is None else round((lo + hi) / 2, 2)
+                if barely is None and lo is not None and hi is not None and hi - lo < 0.4:
+                    barely = hi
+                    print(f"  P {lo:g} was fine and P {hi:g} was wild: taking P {hi:g} as the barely-oscillating point")
+                if kp > 20:
+                    self.notes.append(f"{axis.upper()}: no oscillation up to P 20")
+                    return self._finish_guided(axis, hold, result)
+            if barely is None:
+                print("  no barely-oscillating point found")
                 break
-            if j == "o" and step > 0:
-                print(f"  more D made it worse: going back to D {prev:g}")
-                best_kd = prev
+            print(f"\n  P {barely:g} barely oscillates with D {d_floor:g}. Now D goes up with P frozen.")
+            kd, prev, best_kd = max(0.1, round(d_floor * 1.4, 3)), d_floor, None
+            for step in range(9):
+                m, row = self.run(f"guided D r{rnd}", axis, hold, barely, kd)
+                j = self.judge(row)
+                if j == "q":
+                    return self._finish_guided(axis, hold, result)
+                if j == "c":
+                    best_kd = kd
+                    break
+                if j == "o" and step > 0:
+                    print(f"  more D made it worse: going back to D {prev:g}")
+                    best_kd = prev
+                    break
+                prev, kd = kd, round(kd * 1.4, 3)
+            if best_kd is None:
+                self.notes.append(f"{axis.upper()}: still oscillating at P {barely:g}, D {prev:g}")
                 break
-            prev, kd = kd, round(kd * 1.4, 3)
-        if best_kd is None:
-            self.gate(f"{axis.upper()} smoothed by D", "FAIL", f"still oscillating at P {barely:g}, D {prev:g}")
+            result = (barely, best_kd)
+            print(f"  round {rnd}: P {barely:g} with D {best_kd:g} is smooth.")
+            if not yes("push P higher with this D and go another round"):
+                break
+            d_floor, kp_start = best_kd, round(barely * 1.25, 2)
+        return self._finish_guided(axis, hold, result)
+
+    def _finish_guided(self, axis, hold, result):
+        if not result:
+            self.gate(f"{axis.upper()} gains chosen with you", "FAIL", "no smooth setting reached")
             return None
+        barely, best_kd = result
         back = float(ask("back P off by what percent for margin", 10)) / 100.0
         kp_final = round(barely * (1 - back), 2)
         self.gains[axis] = dict(kp=kp_final, kd=best_kd, barely_P=barely, smooth_D=best_kd, edge_hold=hold)
