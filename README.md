@@ -45,6 +45,27 @@ There is no arming switch and no low-battery stop. What's left:
   Phones suspend a browser you switch away from, so there it stops too.
 - **Losing the link:** the MKR stops the motor after 1 s without a line (`fault off link` turns this off). Torque live mode has its own 1 s limit that can't be turned off.
 
+### USB ground station (second XIAO ESP32C3)
+
+```
+stand (MKR + XIAO)  ~~ Wi-Fi ~~  ground XIAO  -- USB --  laptop (its own Wi-Fi stays on the internet)
+```
+
+The laptop has no wire to the stand, so the stand's 5 V can't flow back into its USB port. **Wire nothing from the ground XIAO to the stand,**
+not even GND. The stand's XIAO needs no new firmware.
+
+1. Fit the U.FL antenna to the second XIAO. Flash `xiao_ground/xiao_ground.ino` (board XIAO_ESP32C3, USB CDC On Boot: Enabled).
+2. Disconnect phones and laptops from `EDF-STAND`: it takes one device, and that is now the ground XIAO.
+3. Run `python3 host/ground_station.py`. The panel opens at http://localhost:8080. `--log run.log` also saves every line.
+
+- **What stops the motor:** closing the panel, ending the program, laptop sleep or pulling USB (STOP after about 1 s), and losing the radio link
+  (the MKR's own 1 s timeout). `cfg hb 0` and `fault off link` are refused here.
+- **While the link is down** commands are refused, not queued. If one was sent just before the link died, the ground XIAO restarts to discard it.
+- **Only this panel can send commands.** Other web pages open on the laptop are refused.
+- **Not carried over:** the stand XIAO's own 5 V reading and boot messages.
+- **Without the program:** any serial terminal shows the telemetry. Runs need `hb` sent 5 times a second. `gnd` shows the link status.
+- If you change the Wi-Fi name or password in `xiao_bridge.ino`, change it in `xiao_ground.ino` too.
+
 ### Loop timing (`timing`, stand-3.9.0)
 
 After every run the log shows the longest time between two radio checks, the longest time between two control steps, the slowest part of the
@@ -97,6 +118,8 @@ Steps the ESC throttle on **A5** from **5 % to 10 % duty** (1000 → 2000 µs at
 |---|---|
 | `mkr_stand/` | PlatformIO project for the MKR Zero (`pio run -t upload`) |
 | `mkr_stand_arduino/mkr_stand_arduino.ino` | Same MKR firmware as a single Arduino IDE sketch (board: Arduino MKRZERO) |
+| `xiao_ground/xiao_ground.ino` | Second XIAO ESP32C3 at the laptop: stand Wi-Fi to USB, see "USB ground station" |
+| `host/ground_station.py` | Laptop side of it: the panel and plotter at http://localhost:8080 |
 | `xiao_bridge/xiao_bridge.ino` | XIAO ESP32C3 (or C6) sketch: Wi-Fi, wired USB bridge, or ESP-NOW air/ground. On the C3, fit the U.FL antenna and an external status LED on D10 |
 | `host/stand_host.py` | Laptop script: heartbeat, CSV log, Ctrl-C = stop |
 
