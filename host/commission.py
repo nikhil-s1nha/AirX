@@ -250,6 +250,75 @@ class Commission:
         self.gains[axis] = dict(kp=kp, kd=kd, edge_pass=last_pass, edge_fail=fail, edge_hold=hold)
         return kp, kd
 
+    def judge(self, row):
+        """You watch the stand; the numbers are only a hint. Returns c / b / o / q."""
+        hint = "numbers say " + ("calm" if row["calm"] else "NOT calm")
+        while True:
+            got = input(f"    what did you see?  [c] calm   [b] barely oscillating   [o] oscillating a lot   [q] stop   ({hint}) > ").strip().lower()[:1]
+            if got in ("c", "b", "o", "q"):
+                return got
+            if got == "":
+                return "c" if row["calm"] else "o"
+
+    def guided_axis(self, axis):
+        """Your method: raise P until it is barely oscillating (back off if it is wild), then raise D to smooth it."""
+        a = self.args
+        hold = a.holds[0]
+        print(f"\n== 4. Guided tuning: {AXES[axis][1]} at Hold {hold:g} %")
+        print("  Watch the stand during each run. Raise P until it BARELY oscillates; if it is wild, P goes back down between")
+        print("  the last calm P and that one. Then D is raised until it smooths out. 'Reaching' = held keeps rising with P.")
+        ratio = a.dratio
+        lo, hi, kp, tries = None, None, 3.0, 0
+        barely = None
+        while barely is None and tries < 14:
+            tries += 1
+            m, row = self.run("guided P", axis, hold, kp, round(ratio * kp, 3))
+            j = self.judge(row)
+            if j == "q":
+                return None
+            if j == "b":
+                barely = kp
+            elif j == "c":
+                lo = kp
+                kp = round(kp * 1.25, 2) if hi is None else round((kp + hi) / 2, 2)
+            else:
+                hi = kp
+                kp = round(hi * 0.8, 2) if lo is None else round((lo + hi) / 2, 2)
+            if barely is None and lo is not None and hi is not None and hi - lo < 0.4:
+                barely = hi
+                print(f"  P {lo:g} calm and P {hi:g} wild: taking P {hi:g} as the barely-oscillating point")
+            if kp > 20:
+                self.notes.append(f"{axis.upper()}: no oscillation up to P 20")
+                return None
+        if barely is None:
+            print("  no barely-oscillating point found")
+            return None
+        print(f"\n  P {barely:g} is where it barely oscillates. Now D.")
+        kd, best_kd = round(ratio * barely, 3), None
+        for _ in range(6):
+            m, row = self.run("guided D", axis, hold, barely, kd)
+            j = self.judge(row)
+            if j == "q":
+                return None
+            if j == "c":
+                best_kd = kd
+                break
+            if j == "o" and best_kd is None and kd > ratio * barely * 1.3:
+                print("  more D made it worse; stopping the D increase")
+                kd = round(kd / 1.4, 3)
+                best_kd = kd
+                break
+            kd = round(kd * 1.4, 3)
+        if best_kd is None:
+            self.gate(f"{axis.upper()} smoothed by D", "FAIL", f"still oscillating at P {barely:g}, D {kd:g}")
+            return None
+        back = float(ask("back P off by what percent for margin", 10)) / 100.0
+        kp_final = round(barely * (1 - back), 2)
+        kd_final = round(best_kd * (1 - back / 2), 3)
+        self.gains[axis] = dict(kp=kp_final, kd=kd_final, barely_P=barely, smooth_D=best_kd, edge_hold=hold)
+        self.gate(f"{axis.upper()} gains chosen with you", "PASS", f"barely P {barely:g}, smooth D {best_kd:g}; using P {kp_final:g}, D {kd_final:g}")
+        return kp_final, kd_final
+
     def verify_axis(self, axis):
         a = self.args
         kp, kd = self.gains[axis]["kp"], self.gains[axis]["kd"]
@@ -313,6 +382,7 @@ def main():
     ap.add_argument("port", nargs="?", default=S.PORT)
     ap.add_argument("--rig", choices=("spring", "free"), default="spring")
     ap.add_argument("--holds", default="7.25,8,9", help="thrust points, Hold %%, comma separated")
+    ap.add_argument("--guided", action="store_true", help="you judge each run (calm / barely oscillating / wild) and it follows your P-then-D method")
     ap.add_argument("--quick", action="store_true", help="only the first Hold")
     ap.add_argument("--axes", default="x,y")
     ap.add_argument("--target", type=float, default=S.TARGET)
@@ -362,7 +432,7 @@ COMMISSIONING   rig: {args.rig}   Hold {', '.join(f'{h:g}' for h in args.holds)}
         com.pack_stage()
         com.thrust_stage()
         for axis in args.axes:
-            if com.tune_axis(axis):
+            if (com.guided_axis(axis) if args.guided else com.tune_axis(axis)):
                 com.verify_axis(axis)
     except (KeyboardInterrupt, EOFError):
         print("\nstopping")

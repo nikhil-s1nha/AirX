@@ -87,6 +87,7 @@ AirX tuner      port {cfg['port']}
   4  Change port, throttle, lean, gyro filter or vane rate
   5  Low-lag preset: vane rate 330 Hz + gyro filter 20 Hz (watch the servos for heat)
   6  Commission        the full stand check: pack sensor, thrust, X and Y gains, verify, report (~35 min)
+  7  Guided tune       you watch each run and say calm / barely oscillating / wild; it raises P, then D
   q  Quit""")
         try:
             choice = input("choose: ").strip().lower()
@@ -129,8 +130,13 @@ AirX tuner      port {cfg['port']}
             holds = ask("thrust points, Hold %", "7.25,8,9")
             run(commission, [cfg["port"], "--rig", rig, "--holds", holds, "--target", cfg["target"], "--lpf", cfg["lpf"],
                              "--rest", cfg["rest"]] + (["--vanehz", int(cfg["vanehz"])] if cfg["vanehz"] else []))
+        elif choice == "7":
+            axes = ask("axes (x = V2/V4 leans, y = V1/V3 leans)", "x,y")
+            run(commission, [cfg["port"], "--guided", "--axes", axes, "--holds", ask("thrust points, Hold %", f"{cfg['hold']:g},8,9"),
+                             "--target", cfg["target"], "--lpf", cfg["lpf"], "--rest", cfg["rest"]]
+                + (["--vanehz", int(cfg["vanehz"])] if cfg["vanehz"] else []))
         else:
-            print("  type 1, 2, 3, 4, 5, 6 or q")
+            print("  type 1, 2, 3, 4, 5, 6, 7 or q")
 
 
 if __name__ == "__main__":
