@@ -43,7 +43,7 @@ def calm(m):
     if m.get("flag"):
         return False
     try:
-        return (m["idle_sd"] <= CALM["shake"] and m["ring"] <= CALM["ring"] and m["hold_sd"] <= CALM["hold_sd"]
+        return (m["idle_sd"] <= CALM["shake"] and m["ring"] <= CALM["ring"] and m["hold_wob"] <= CALM["hold_sd"]
                 and m["vane_hf"] <= CALM["chatter"] and m["sat"] <= CALM["sat"])
     except TypeError:
         return False
@@ -123,7 +123,7 @@ class Commission:
             m["flag"], fw = "refused", {}
         row = dict(trial=n, label=label, axis=axis, hold=hold, kp=kp, kd=kd, calm=int(calm(m)), **m, **fw)
         self.rows.append(row)
-        print(f"    shake-before {m['idle_sd']}  held {m['hold_mean']} +/- {m['hold_sd']}  ring {m['ring']}  "
+        print(f"    shake-before {m['idle_sd']}  held {m['hold_mean']} +/- {m['hold_sd']} (wobble {m['hold_wob']})  ring {m['ring']}  "
               f"chatter {m['vane_hf']}  at cap {m['sat']}  -> {'CALM' if row['calm'] else 'NOT CALM'} {m['flag'] or ''}")
         with open(os.path.join(self.out, "results.csv"), "w", newline="") as f:
             cols = sorted({k for r in self.rows for k in r})

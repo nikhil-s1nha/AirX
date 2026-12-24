@@ -87,7 +87,7 @@ def analyze(a_rec, b_rec, target, abort_lean=25.0, weights=WEIGHTS):
     """
     m = dict(cost=BAD_COST, flag="", reach=None, over=None, final_err=None, ring=None,
              vane_hf=None, sat=None, max_lean=None, peak_move=None, baseline=None,
-             hold_mean=None, hold_sd=None, track=None, idle_sd=None)
+             hold_mean=None, hold_sd=None, hold_wob=None, track=None, idle_sd=None)
     rise = [t for t, _, tg in a_rec if tg > 0.05]
     if len(a_rec) < 40 or not rise:
         m["flag"] = "no-data"
@@ -108,6 +108,15 @@ def analyze(a_rec, b_rec, target, abort_lean=25.0, weights=WEIGHTS):
     hold = [l - baseline for t, l in zip(ts, lean) if 1.4 <= t <= 3.0]
     hold_mean = _mean(hold)
     hold_sd = _sd(hold)
+    # hold_sd also counts a slow creep toward the target (low P approaches slowly); hold_wob removes the straight-line trend
+    ht = [t for t, l in zip(ts, lean) if 1.4 <= t <= 3.0]
+    if len(hold) > 5:
+        tm, hm = _mean(ht), _mean(hold)
+        den = sum((t - tm) ** 2 for t in ht) or 1.0
+        slope = sum((t - tm) * (v - hm) for t, v in zip(ht, hold)) / den
+        hold_wob = _sd([v - slope * (t - tm) for t, v in zip(ht, hold)])
+    else:
+        hold_wob = hold_sd
     track = math.sqrt(_mean([(v - target) ** 2 for v in hold])) if hold else target
     reach_err = max(0.0, target - hold_mean) / target
     over = max(0.0, hold_mean - target) / target
@@ -145,7 +154,7 @@ def analyze(a_rec, b_rec, target, abort_lean=25.0, weights=WEIGHTS):
              final_err=round(final_err, 2), ring=round(ring, 2), vane_hf=round(hf, 2),
              sat=round(sat, 3), max_lean=round(max_lean, 1), peak_move=round(move, 2),
              baseline=round(baseline, 2), hold_mean=round(hold_mean, 2),
-             hold_sd=round(hold_sd, 2), track=round(track, 2), idle_sd=round(idle_sd, 2), flag=",".join(flags))
+             hold_sd=round(hold_sd, 2), hold_wob=round(hold_wob, 2), track=round(track, 2), idle_sd=round(idle_sd, 2), flag=",".join(flags))
     return m
 
 
