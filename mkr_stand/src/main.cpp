@@ -23,6 +23,7 @@
 #include <SD.h>
 #include <Wire.h>
 #include "TorqueStand.h"
+#include "StandLeanCheck.h"
 
 // Optional load cell (HX711 on D0 = DOUT, D1 = SCK). 1 needs the library
 // "HX711 Arduino Library" by Bogdan Necula (Library Manager).
@@ -60,7 +61,7 @@ static const float    VDIV_RATIO      = 12.0f / 112.0f;
 static const float    V5_RATIO        = 6.8f / 16.8f;   // VIN -> 10k -> A2 -> 6.8k -> GND
 static const uint32_t V5_DIP_MV       = 4500;           // log a "5V DIP" event below this
 static const uint32_t LINK_BAUD       = 921600;
-#define FW_VERSION "stand-3.0-torque"   // shown at boot and by `status`
+#define FW_VERSION "stand-3.1-leancheck"   // shown at boot and by `status`
 
 #define PIN_ARM  A1
 #define PIN_VBAT A3
@@ -189,6 +190,7 @@ static const char *reset_cause = "?";
 // Torque pipeline is opt-in; legacy stabilizer stays available unchanged.
 static airx::Mode torque_mode = airx::Legacy;
 static airx::Params torque_cfg;
+static airx::StandLeanCheck leanCheck;
 static airx::Grid torque_grid, torque_staging;
 static bool torque_shadow = true, torque_table_ready = false, torque_staging_on = false;
 static float torque_thrust_N = 0;
@@ -1768,15 +1770,41 @@ static bool stTarget(float t, float *lx, float *ly, float *r) {
   if (t < 31) { *r = st_roll; return true; }
   return t < 34;
 }
+// The new command never arms the ESC or starts a Hold. The existing STOP and
+// OFF paths stay available, and only the preselected Hold can supply airflow.
+static const char *leanCheckBlock() {
+  if (state != ST_HOLD) return "needs an existing steady Hold";
+  if (!stab_on || torque_mode == airx::Legacy || torque_shadow) return "needs LIVE torque controller ON";
+  if (!torque_bias_ok || torque_bias_lsm != scfg.lsm || !vanes_on) return "gyro/vanes not ready";
+  if (!cfg.vsense || cfg.lv_mv < 19800 || !vpack_plausible() || vpack_v * 1000.0f < cfg.lv_mv)
+    return "check 6S pack reading and low-voltage protection";
+  if (!cfg.hb_ms || cfg.hb_ms > 1000 || !a1_seen_high || !a1_low) return "check A1 arm switch and heartbeat";
+  if (!booster::finite(torque_thrust_N) || torque_thrust_N < torque_cfg.minThrust || torque_result.lowThrust)
+    return "Hold below model range";
+  return nullptr;
+}
+static void startLeanCheck(uint32_t now) {
+  if (leanCheck.active || st_on) { out("# ERR test already running"); return; }
+  const char *why = leanCheckBlock();
+  if (why) { outf("# ERR leancheck: %s", why); return; }
+  if (fabsf(s_tx) > 5 || fabsf(s_ty) > 5 || fabsf(sp_lx) > 0.1f || fabsf(sp_ly) > 0.1f) {
+    out("# ERR leancheck: start near upright with an upright target"); return;
+  }
+  leanCheck.start(now, s_ty);
+  outf("# LEANCHECK start: 2 deg toward V1; body Y Kp %s Kd %s; auto-stop in 7 s",
+       fx(torque_cfg.kpy, 3), fx(torque_cfg.kdy, 3));
+}
 static void stTick(float dt, uint32_t now) {
   float lx = 0, ly = 0, r = 0;
   if (st_on && !stTarget((now - st_t0) / 1000.0f, &lx, &ly, &r)) { st_on = false; out("# STAB test done"); }
+  if (leanCheck.active) lx = leanCheck.target(now);
   if (torque_mode != airx::Legacy) r = 0; // new z controller damps spin; no heading target
   auto mv = [](float &v, float tgt, float step) { float e = tgt - v; v += e > step ? step : e < -step ? -step : e; };
   mv(sp_lx, lx, 20 * dt); mv(sp_ly, ly, 20 * dt); mv(sp_r, r, 30 * dt);
 }
 
 static void stabOff(const char *why) {
+  if (leanCheck.active) { leanCheck.active = false; out("# LEANCHECK cancelled"); }
   if (!stab_on) return;
   st_on = false; sp_lx = sp_ly = sp_r = 0;
   stab_on = false;
@@ -1792,6 +1820,10 @@ static float stabGain() {                        // hover thrust / thrust now, 0
 }
 static void stabTick(uint32_t now) {
   if (!stab_on) return;
+  if (leanCheck.active) {
+    const char *why = leanCheckBlock();
+    if (why) { abortRun(why); return; }
+  }
   uint32_t t = micros();
   if (t - s_last_us < 10000) return;             // 100 Hz = the BNO055 fusion rate
   float dt = (t - s_last_us) * 1e-6f;
@@ -1862,6 +1894,15 @@ static void stabTick(uint32_t now) {
     s_out[0] = (d[1]-d[3])*.5f; s_out[1] = (d[2]-d[0])*.5f;
     s_out[2] = (d[0]+d[1]+d[2]+d[3])*.25f;
     s_gs = torque_result.lowThrust ? 0 : torque_result.allocation.allocationScale;
+    if (leanCheck.record(now, s_ty, s_gs)) {
+      goOff();  // cut thrust and neutralize vanes before publishing results
+      outf("# LEANCHECK result: start %s deg, peak during lean %s deg (target +2)",
+           ::fx(leanCheck.initialDeg, 1), ::fx(leanCheck.peakDeg, 1));
+      outf("# LEANCHECK return: crossed upright by %s deg; final error %s deg; limited %u%%; motor stopped",
+           ::fx(leanCheck.pastUprightDeg, 1), ::fx(leanCheck.finalErrorSum / leanCheck.finalCount, 2),
+           (unsigned)((100UL * leanCheck.limitedCount + leanCheck.count / 2) / leanCheck.count));
+      return;
+    }
     if (now - torque_report_ms >= 40) {
       torque_report_ms = now;
       const booster::Output &o = torque_result.allocation;
@@ -1891,7 +1932,7 @@ static void stabTick(uint32_t now) {
     s_last_out = now;
     char line[140];
     snprintf(line, sizeof line, "A,%lu,%s,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld", (unsigned long)now,
-             tilted ? "TILT" : st_on ? "TEST" : "ON", lroundf(s_tx * 10), lroundf(s_ty * 10), lroundf(s_roll * 10),
+             tilted ? "TILT" : (st_on || leanCheck.active) ? "TEST" : "ON", lroundf(s_tx * 10), lroundf(s_ty * 10), lroundf(s_roll * 10),
              lroundf(s_w[0] * 10), lroundf(s_w[1] * 10), lroundf(s_w[2] * 10),
              lroundf(s_out[0] * 10), lroundf(s_out[1] * 10), lroundf(s_out[2] * 10), lroundf(s_gs * 100),
              lroundf(sp_lx * 10), lroundf(sp_ly * 10), lroundf(sp_r * 10));
@@ -2713,6 +2754,7 @@ static void printHelp() {
   out("# vport [<n> <d2..d5>]  which pin drives vane n (swaps); vwiggle <n>");
   out("#               vamp (test amplitude) vslew (deg/s)");
   out("# vanehz <hz>   vane frame rate 50..330");
+  out("# leancheck     7 s restrained-stand lean and return, report result and stop Hold");
   out("# hb            heartbeat (silent)");
 }
 
@@ -2917,6 +2959,13 @@ static void handleLine(char *line) {
   if (!strcmp(cmd, "off"))    { goOff(); return; }
   if (!strcmp(cmd, "status")) { printStatus(); return; }
   if (!strcmp(cmd, "help") || !strcmp(cmd, "?")) { printHelp(); return; }
+  if (!strcmp(cmd, "leancheck")) { startLeanCheck(millis()); return; }
+  if (leanCheck.active) {
+    if (arg1 && !strcmp(arg1, "off")) { abortRun("operator off during leancheck"); return; }
+    if (!strcmp(cmd, "torque") && arg1 && !strcmp(arg1,"status")) { torqueStatus(); return; }
+    if (!strcmp(cmd, "stab") && arg1 && !strcmp(arg1,"status")) { stabStatus(); return; }
+    out("# ERR leancheck running: STOP to end early"); return;
+  }
   if (!strcmp(cmd, "cfg"))    { cmdCfg(arg1, arg2); return; }
   if (!strcmp(cmd, "torque")) { torqueCommand(arg1); return; }
   if (!strcmp(cmd, "tlut")) { torqueTableCommand(arg1, arg2); return; }
