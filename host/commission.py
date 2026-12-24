@@ -127,7 +127,14 @@ class Commission:
         t_end = time.monotonic() + (0.2 if rig.sim else 10)
         while time.monotonic() < t_end:
             time.sleep(0.05)
-        lost = [t for t in lk.events_since(mark) if "IMU lost" in t]
+        ev = lk.events_since(mark)
+        nolink = [t for t in ev if "no live link" in t]
+        if nolink or not lk.state or time.monotonic() - lk.last_rx > 2.0:
+            self.gate("link to the stand", "FAIL", "no telemetry from the MKR" + (": " + nolink[0] if nolink else ""))
+            raise at.LinkError("no live link to the stand: the MKR is not sending data. Power-cycle the MKR, wait 20 s, "
+                               "and check the stand's XIAO is wired to it; nothing was started")
+        self.gate("link to the stand", "PASS", f"state {lk.state}")
+        lost = [t for t in ev if "IMU lost" in t]
         self.gate("IMU stable for 10 s", "FAIL" if lost else "PASS", f"{len(lost)} 'IMU lost' messages" if lost else "")
         if lost:
             raise at.LinkError("the IMU is dropping out: fix that before any spin-up (check the 3.9.1 build and the wiring)")
