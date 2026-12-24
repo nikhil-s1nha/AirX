@@ -1061,8 +1061,8 @@ def manual_prompt(rig, args, outdir, rows):
             args.start_lpf = nf
         if mp or md:
             nkp, nkd = float(mp.group(1)) if mp else kp, float(md.group(1)) if md else kd
-            if not (0 < nkp <= args.max_kp and 0.05 <= nkd <= args.max_kd):
-                print(f"  out of range (kp 0..{args.max_kp:g}, kd 0.05..{args.max_kd:g}); not changed")
+            if not (0 < nkp <= args.max_kp and 0.0 <= nkd <= args.max_kd):
+                print(f"  out of range (kp 0..{args.max_kp:g}, kd 0..{args.max_kd:g}); not changed")
                 continue
             kp, kd = nkp, nkd
             continue
@@ -1116,7 +1116,7 @@ def main():
     ap.add_argument("--margin", type=float, default=0.3, help="a kd change must beat the cost by this much")
     ap.add_argument("--vlim", type=float, default=S.VANE_LIMIT, help="vane angle limit sent to the stand, deg (max 45)")
     ap.add_argument("--vanehz", type=int, help="set the servo frame rate (e.g. 330) if the servos run cool and quiet")
-    ap.add_argument("--max-kp", type=float, default=12.0)
+    ap.add_argument("--max-kp", type=float, default=20.0)
     ap.add_argument("--max-kd", type=float, default=3.0)
     ap.add_argument("--lpf-min", type=float, default=8.0)
     ap.add_argument("--lpf-max", type=float, default=25.0)
@@ -1192,7 +1192,7 @@ Before you continue:
             args.start_kp = cur.get(tuned[0], 1.0)
         if args.start_kd is None:
             args.start_kd = cur.get(tuned[1], 0.5)
-        if not (0 < args.start_kp <= args.max_kp and 0.05 <= args.start_kd <= args.max_kd):
+        if not (0 < args.start_kp <= args.max_kp and 0.0 <= args.start_kd <= args.max_kd):
             raise LinkError(f"the stand's current kp {args.start_kp:g} / kd {args.start_kd:g} are outside "
                             f"--max-kp {args.max_kp:g} / --max-kd {args.max_kd:g}; pass --start-kp/--start-kd")
         print(f"leaning toward {args.direction.upper()}: tuning {tuned[0]}/{tuned[1]}; "
