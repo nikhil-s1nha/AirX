@@ -594,14 +594,12 @@ input[type=number]{width:90px}input[type=range]{flex:1;min-width:160px;padding:0
  <div class="faults">
   <span class="flab">Aborts</span>
   <label title="Stops the motor if the panel / Wi-Fi goes quiet for 1 s"><input type="checkbox" data-f="link">link timeout</label>
-  <label title="Refuses to start / stops below the low-pack limit: needs a working pack reading"><input type="checkbox" data-f="lv">low pack</label>
   <span class="note" id="fstate"></span>
  </div>
- <p class="note">Command <b>override tilt</b> (or lv, arm, imu, model, late; several at once is fine): the next run, or the one going now, ignores
- just those faults, once. STOP, OFF, losing Wi-Fi and closing this page always stop the motor. <b>override off</b> cancels it.</p>
+ <p class="note">STOP, OFF, losing Wi-Fi and closing this page always stop the motor.</p>
  <div id="log"></div>
  <div class="row" style="margin-top:8px">
-  <input id="raw" placeholder="raw command, e.g. override tilt" style="flex:1">
+  <input id="raw" placeholder="raw command, e.g. status" style="flex:1">
   <button id="rawb">Send</button>
  </div>
 </section>
@@ -641,11 +639,11 @@ function overrideEvent(txt) {              // "# OVERRIDE armed|ACTIVE|off ..." 
   el.textContent = m[1] === 'armed' ? `OVERRIDE ARMED for the next run. Ignored faults:${m[2]}`
                                     : `OVERRIDE ACTIVE for this run. Ignored faults:${m[2]}`;
 }
-function faultEvent(txt) {                 // "# FAULTS v5dip on, imu OFF, ... link on (hb 1000 ms), lv OFF (0 mV)"
+function faultEvent(txt) {                 // "# FAULTS v5dip on, imu OFF, ... link on (hb 1000 ms)"
   const m = txt.match(/FAULTS (.*)/); if (!m) return;
   for (const part of m[1].split(',')) {
     const q = part.trim().match(/^(\w+) (on|OFF)/); if (!q) continue;
-    if (q[1] !== 'link' && q[1] !== 'lv') continue;   // warnings follow this browser's choice (replayed history may be old)
+    if (q[1] !== 'link') continue;   // warnings follow this browser's choice (replayed history may be old)
     const el = document.querySelector(`.faults input[data-f="${q[1]}"]`); if (el) el.checked = q[2] === 'on';
   }
   $('fstate').textContent = /link on/.test(txt) ? '' : 'link timeout off: a dead radio cable will not stop the motor';
@@ -653,9 +651,8 @@ function faultEvent(txt) {                 // "# FAULTS v5dip on, imu OFF, ... l
 {
   document.querySelectorAll('.faults input[data-f]').forEach(el => el.addEventListener('change', () => {
     const n = el.dataset.f;
-    if ((n === 'link' || n === 'lv') && el.checked &&
-        !confirm(n === 'link' ? 'Link timeout on: the motor stops if this page or Wi-Fi goes quiet for 1 s. Turn on?'
-                              : 'Low-pack check on: with a wrong pack reading every start will be refused. Turn on?')) { el.checked = false; return; }
+    if (n === 'link' && el.checked &&
+        !confirm('Link timeout on: the motor stops if this page or Wi-Fi goes quiet for 1 s. Turn on?')) { el.checked = false; return; }
     send(`fault ${el.checked ? 'on' : 'off'} ${n}`);
     if (FAULT_MSGS.includes(n)) faultsSave();
   }));
@@ -1456,14 +1453,14 @@ $('clrlog').onclick = () => { LOG.length = 0; };
 
 // TORQUE-SCRIPT-BEGIN
 const tcDefs=[
- ['tkpx','Kp x · N·m/rad',.2223,0,2,.001],['tkdx','Kd x · N·m·s/rad',.1482,0,1,.001],
- ['tkpy','Kp y',.2223,0,2,.001],['tkdy','Kd y',.1482,0,1,.001],['tkdz','Kd z · spin only',.005,0,.1,.0001],
+ ['tkpx','Kp x · N·m/rad',.2223,0,20,.001],['tkdx','Kd x · N·m·s/rad',.1482,0,5,.001],
+ ['tkpy','Kp y',1,0,20,.001],['tkdy','Kd y',.15,0,5,.001],['tkdz','Kd z · spin only',.005,0,.1,.0001],
  ['tlever','CG→vane L · m',.170,.02,.5,.001],['trad','Radial lever a · m',.0215,.003,.06,.0005],
  ['trho','Density · kg/m³',1.225,.5,2,.005],['tarea','Vane area · m²',.00105,.0001,.01,.00001],
  ['tslope','Lift slope · /rad',2.46,.1,8,.01],['teta','Flow factor',.9,.05,1,.01],
  ['tvref','Reference speed · m/s',47.5,5,150,.5],['ttref','Reference thrust · N',14.2,1,60,.1],
  ['ttmin','Model min thrust · N',.5,.1,20,.1],['ttmax','Model max thrust · N',60,1,100,.1],
- ['tlimit','Output limit · °',10,1,20,.5],['tlinear','Linear-model range · °',15,1,22,.5],
+ ['tlimit','Output limit · °',40,1,45,.5],['tlinear','Linear-model range · °',45,1,45,.5],
  ['ttau','Fan lag · s',.12,.01,1,.01],['tpreview','Preview thrust · N',14.2,1,60,.1],
  ['tforce','Mechanical/force sign',-1,-1,1,2]];
 let tcEpoch=0,tcBusy=false,tcWaiters=[],tcLast=null;
@@ -2762,7 +2759,7 @@ static void wifiLoop() {
     web_seen = false;
 #if STOP_ON_LINK_LOSS
     mkrStop();
-    xiaoEvent("# browser panel lost -> STOP sent (always: override does not cover it)");
+    xiaoEvent("# browser panel lost -> STOP sent");
 #endif
   }
 

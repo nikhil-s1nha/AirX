@@ -8,7 +8,6 @@ download between trials. Needs only the Python standard library for Wi-Fi.
     # join the EDF-STAND Wi-Fi first, motor power ready to cut by hand
     python3 host/auto_tune.py                       # socket://192.168.4.1:3333, target 8 deg, Hold 8 %
     python3 host/auto_tune.py --target 10 --hold 8
-    python3 host/auto_tune.py --manual              # type p6.5 / d0.39, Enter runs one leancheck, q quits
     python3 host/auto_tune.py --sim                 # no hardware: tests the tool against a model
     python3 host/auto_tune.py --analyze all_X.csv   # score leancheck runs in a panel CSV export
 
@@ -37,19 +36,12 @@ import sys
 import threading
 import time
 
-try:
-    import tune_settings as S
-except ImportError:        # run from another folder: fall back to the old defaults
-    class S:
-        MODE, PORT, HOLD, TARGET, DIRECTION = "autotune", "socket://192.168.4.1:3333", 7.25, 8.0, "v4"
-        GYRO_FILTER, VANE_LIMIT, START_P, START_D, CUSTOM_P, CUSTOM_D = 10.0, 40.0, None, None, 6.5, 0.39
-
 
 # ----------------------------------------------------------------------------- scoring
 
 # A trial is judged on the same 7 s the firmware's leancheck runs. t = 0 is when it starts;
 # the target ramps in at t = 1 s, holds until t = 3 s, then returns to upright.
-WEIGHTS = dict(reach=3.0, over=1.0, final=2.0, ring=1.0, jitter=1.5, sat=0.5, track=2.0)
+WEIGHTS = dict(reach=3.0, over=1.0, final=2.0, ring=1.0, jitter=1.5, sat=0.5)
 BAD_COST = 1e3
 
 
@@ -86,8 +78,7 @@ def analyze(a_rec, b_rec, target, abort_lean=25.0, weights=WEIGHTS):
     (lower is better). Returns cost BAD_COST with a 'flag' when there is not enough data.
     """
     m = dict(cost=BAD_COST, flag="", reach=None, over=None, final_err=None, ring=None,
-             vane_hf=None, sat=None, max_lean=None, peak_move=None, baseline=None,
-             hold_mean=None, hold_sd=None, hold_wob=None, track=None, idle_sd=None)
+             vane_hf=None, sat=None, max_lean=None, peak_move=None, baseline=None)
     rise = [t for t, _, tg in a_rec if tg > 0.05]
     if len(a_rec) < 40 or not rise:
         m["flag"] = "no-data"
@@ -101,25 +92,10 @@ def analyze(a_rec, b_rec, target, abort_lean=25.0, weights=WEIGHTS):
     sm = movavg(ts, lean, 0.3)
     base_w = [l for t, l in zip(ts, lean) if 0.2 <= t <= 1.0]
     baseline = _mean(base_w)
-    idle_sd = _sd(base_w)                   # shaking before any command: the clearest sign of instability
     peak = max(s for t, s in zip(ts, sm) if 1.0 <= t <= 3.6)
     move = peak - baseline
-    # Judge the hold, not the peak: a stand that flails through the target once has not tracked it.
-    hold = [l - baseline for t, l in zip(ts, lean) if 1.4 <= t <= 3.0]
-    hold_mean = _mean(hold)
-    hold_sd = _sd(hold)
-    # hold_sd also counts a slow creep toward the target (low P approaches slowly); hold_wob removes the straight-line trend
-    ht = [t for t, l in zip(ts, lean) if 1.4 <= t <= 3.0]
-    if len(hold) > 5:
-        tm, hm = _mean(ht), _mean(hold)
-        den = sum((t - tm) ** 2 for t in ht) or 1.0
-        slope = sum((t - tm) * (v - hm) for t, v in zip(ht, hold)) / den
-        hold_wob = _sd([v - slope * (t - tm) for t, v in zip(ht, hold)])
-    else:
-        hold_wob = hold_sd
-    track = math.sqrt(_mean([(v - target) ** 2 for v in hold])) if hold else target
-    reach_err = max(0.0, target - hold_mean) / target
-    over = max(0.0, hold_mean - target) / target
+    reach_err = max(0.0, target - move) / target
+    over = max(0.0, move - target) / target
     final_err = _mean([abs(l) for t, l in zip(ts, lean) if 6.0 <= t <= 7.0])
     ring = _sd([l for t, l in zip(ts, lean) if 4.5 <= t <= 7.0])
     max_lean = max(abs(l) for l in lean)
@@ -139,22 +115,18 @@ def analyze(a_rec, b_rec, target, abort_lean=25.0, weights=WEIGHTS):
 
     cost = (weights["reach"] * reach_err ** 2 + weights["over"] * over ** 2
             + weights["final"] * (final_err / norm) ** 2 + weights["ring"] * (ring / norm) ** 2
-            + weights["jitter"] * (hf / 3.0) ** 2 + weights["sat"] * sat
-            + weights["track"] * (track / norm) ** 2)
+            + weights["jitter"] * (hf / 3.0) ** 2 + weights["sat"] * sat)
     flags = []
     if max_lean > abort_lean:
         flags.append("tilt")
-    if idle_sd > 2.0:
-        flags.append("shaking")
-    if ring > 2.5 or hold_sd > 2.5:
+    if ring > 2.5:
         flags.append("ringing")
     if hf > 6.0:
         flags.append("buzz")
     m.update(cost=round(cost, 4), reach=round(1 - reach_err, 3), over=round(over, 3),
              final_err=round(final_err, 2), ring=round(ring, 2), vane_hf=round(hf, 2),
              sat=round(sat, 3), max_lean=round(max_lean, 1), peak_move=round(move, 2),
-             baseline=round(baseline, 2), hold_mean=round(hold_mean, 2),
-             hold_sd=round(hold_sd, 2), hold_wob=round(hold_wob, 2), track=round(track, 2), idle_sd=round(idle_sd, 2), flag=",".join(flags))
+             baseline=round(baseline, 2), flag=",".join(flags))
     return m
 
 
@@ -168,63 +140,6 @@ class LinkError(RuntimeError):
     pass
 
 
-MIRROR_PORT = int(os.environ.get("AIRX_MIRROR", "4000"))     # 0 turns the plotter mirror off
-
-
-class Mirror:
-    """Local copy of everything the stand sends, so host/ground_station.py can show the plotter while the tuner runs:
-    python3 host/ground_station.py socket://127.0.0.1:4000. Only stop/off/stab off/gnd/status are passed back to the stand."""
-    ALLOWED = {"stop", "off", "stab off", "gnd", "status", "\x03"}
-
-    def __init__(self, link, port):
-        self.link, self.clients = link, []
-        self.srv = socket.socket()
-        self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.srv.bind(("127.0.0.1", port))
-        self.srv.listen(2)
-        threading.Thread(target=self._accept, daemon=True).start()
-
-    def _accept(self):
-        while self.link.alive:
-            try:
-                c, _ = self.srv.accept()
-            except OSError:
-                return
-            c.settimeout(0.2)
-            self.clients.append(c)
-            threading.Thread(target=self._from_client, args=(c,), daemon=True).start()
-
-    def _from_client(self, c):
-        buf = b""
-        while self.link.alive and c in self.clients:
-            try:
-                d = c.recv(1024)
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            if not d:
-                break
-            buf += d
-            while b"\n" in buf:
-                line, buf = buf.split(b"\n", 1)
-                t = line.decode("ascii", "ignore").strip().lower()
-                if t in self.ALLOWED or t == "\x03":
-                    try:
-                        self.link.send(t)
-                    except Exception:             # noqa: BLE001
-                        pass
-        if c in self.clients:
-            self.clients.remove(c)
-
-    def forward(self, data):
-        for c in list(self.clients):
-            try:
-                c.sendall(data)
-            except OSError:
-                self.clients.remove(c)
-
-
 class Link:
     """Line-oriented link to the MKR through the XIAO (socket://host:port) or a serial port."""
 
@@ -233,19 +148,12 @@ class Link:
         self.events = []                      # (host_s, text) for '# ...' lines
         self.a, self.b = [], []               # parsed A (stabilizer) / B (torque) telemetry
         self.state = ""
-        self.pack_mv = None                   # from the T line: the A3 pack reading (0 until the divider is enabled)
         self.alive = True
         self.last_rx = time.monotonic()
         self.lock = threading.Lock()
         self.wlock = threading.Lock()
         self.raw = open(raw_path, "w") if raw_path else None
         self._open()
-        self.mirror = None
-        if MIRROR_PORT:
-            try:
-                self.mirror = Mirror(self, MIRROR_PORT)
-            except OSError as e:
-                print(f"[plotter mirror not started: {e}]")
         threading.Thread(target=self._reader, daemon=True).start()
         threading.Thread(target=self._heartbeat, daemon=True).start()
 
@@ -263,21 +171,13 @@ class Link:
                 raise LinkError("serial ports need pyserial (pip install pyserial); Wi-Fi does not")
             self.ser = serial.Serial(self.port, 115200, timeout=0.1)
             self.sock = None
-            # The first line after opening a USB port can be lost; flush it with a blank line.
-            self.ser.write(b"\n")
-            time.sleep(0.5)
-            self.ser.reset_input_buffer()
 
     def _write(self, data):
         with self.wlock:
-            try:
-                if self.sock:
-                    self.sock.sendall(data)
-                else:
-                    self.ser.write(data)
-            except Exception as e:            # noqa: BLE001  (OSError, serial.SerialException)
-                self.alive = False
-                raise LinkError(f"link to the MKR lost ({e}). CUT MOTOR POWER BY HAND.")
+            if self.sock:
+                self.sock.sendall(data)
+            else:
+                self.ser.write(data)
 
     def send(self, line):
         self._write((line.strip() + "\n").encode("ascii", "ignore"))
@@ -309,8 +209,6 @@ class Link:
                 return
             if not chunk:
                 continue
-            if self.mirror:
-                self.mirror.forward(chunk)
             buf += chunk
             while b"\n" in buf:
                 raw, buf = buf.split(b"\n", 1)
@@ -350,8 +248,6 @@ class Link:
                                        int(p[16]) / 1000.0, int(p[4]) / 1000.0))
                 elif p[0] == "T" and len(p) >= 3:
                     self.state = p[2]
-                    if len(p) >= 8:
-                        self.pack_mv = int(p[7])
             except (ValueError, IndexError):
                 pass
         if self.raw and (head == "#" or s[:2] in ("A,", "B,", "T,")):
@@ -562,13 +458,7 @@ class Rig:
         time.sleep(0.01 if self.sim else s)
 
     def stab_off(self):
-        for i in range(3):                    # the first line after opening a USB port can be lost
-            try:
-                self.link.cmd("stab off", r"^# STAB (off:|already off)")
-                return
-            except LinkError:
-                if i == 2:
-                    raise
+        self.link.cmd("stab off", r"^# STAB (off:|already off)")
 
     def safe_stop(self):
         try:
@@ -620,7 +510,7 @@ class Rig:
 
     def set_params(self, p):
         a = self.args
-        if not (0 < p["tkpy"] <= a.max_kp and 0.0 <= p["tkdy"] <= a.max_kd
+        if not (0 < p["tkpy"] <= a.max_kp and 0.05 <= p["tkdy"] <= a.max_kd
                 and a.lpf_min <= p["sglpf"] <= a.lpf_max):
             raise LinkError(f"refusing out-of-bounds gains {p}")
         self.stab_off()
@@ -656,11 +546,6 @@ class Rig:
         if lk.state not in ("HOLD", "3"):
             raise LinkError("Hold did not start")
         self.sleep(a.settle)
-        if not a.no_level:
-            # Thrust shifts the rest pose, so level again now that the fan is on: "upright" is the pose
-            # the stand holds under thrust, not the fan-off pose from before.
-            lk.cmd("stab level", r"^# (STAB level trim|ERR)", 3.0)
-            self.sleep(0.8)
         lk.clear_telemetry()
         for attempt in range(4):
             idx = lk.mark()
@@ -711,12 +596,6 @@ class Rig:
                      for t, ty, tgx, tx, tgy in lk.a]
             b_rec = [(t, va, vb, al) for t, va, vb, al, _ in lk.b]
         m = analyze(a_rec, b_rec, a.target, a.abort_lean)
-        dropped = [t for t in ev if "stand link LOST" in t or "STOP NOT DELIVERED" in t]
-        if dropped:
-            # the radio dropped during this trial: whatever the data shows says nothing about the gains
-            m["flag"] = "refused"
-            fw["note"] = "radio link dropped during the trial"
-            tripped = ""
         if tripped:
             m["flag"] = (m["flag"] + "," if m["flag"] else "") + "aborted"
             m["cost"] = max(m["cost"], BAD_COST / 10)
@@ -891,7 +770,7 @@ def tune(rig, args, outdir, rows, state):
         row = dict(trial=n, stage=stage, xm=int(bool(k[3])), **p, **m, **fw)
         rows.append(row)
         cache[k] = row
-        print(f"    cost {m['cost']:.3f}  shake-before {m['idle_sd']} deg  held {m['hold_mean']} +/- {m['hold_sd']} deg  reached {m['reach']}  overshoot {m['over']}  final err {m['final_err']} deg  "
+        print(f"    cost {m['cost']:.3f}  reached {m['reach']}  overshoot {m['over']}  final err {m['final_err']} deg  "
               f"ring {m['ring']} deg  vane chatter {m['vane_hf']} deg  limited {m['sat']}  {m['flag'] or 'ok'}")
         if fw.get("note"):
             print(f"    note: {fw['note']}")
@@ -1021,70 +900,13 @@ def analyze_panel_csv(path, target_hint=None):
 
 # ----------------------------------------------------------------------------- main
 
-def manual_prompt(rig, args, outdir, rows):
-    """Type p6.5 / d0.39 to set the gains, Enter (or 'run') for one leancheck, q to quit."""
-    kp, kd = args.start_kp, args.start_kd
-    print("manual mode: p6.5 sets P, d0.39 sets D, f8 sets the gyro filter in Hz (several on one line is fine), Enter or 'run' tests, q quits")
-    while True:
-        try:
-            line = input(f"p{kp:g} d{kd:g} f{args.start_lpf:g} (Hold {args.hold:g} %) > ").strip().lower().replace("=", "")
-        except EOFError:
-            return
-        if line in ("q", "quit", "exit"):
-            return
-        mp, md = re.search(r"k?p\s*(-?\d+\.?\d*)", line), re.search(r"k?d\s*(-?\d+\.?\d*)", line)
-        mf = re.search(r"f\s*(\d+\.?\d*)", line)
-        if mf:
-            nf = float(mf.group(1))
-            if not args.lpf_min <= nf <= args.lpf_max:
-                print(f"  filter must be {args.lpf_min:g}..{args.lpf_max:g} Hz; not changed")
-                continue
-            args.start_lpf = nf
-        if mp or md:
-            nkp, nkd = float(mp.group(1)) if mp else kp, float(md.group(1)) if md else kd
-            if not (0 < nkp <= args.max_kp and 0.05 <= nkd <= args.max_kd):
-                print(f"  out of range (kp 0..{args.max_kp:g}, kd 0.05..{args.max_kd:g}); not changed")
-                continue
-            kp, kd = nkp, nkd
-            continue
-        if mf:
-            continue
-        if line not in ("", "run", "r", "go"):
-            print("  ?  p6.5 | d0.39 | f8 | run | q")
-            continue
-        p = dict(tkpy=kp, tkdy=kd, sglpf=args.start_lpf)
-        n = len(rows) + 1
-        print(f"\n[{n}] manual: kp {kp:g}  kd {kd:g}  gyro filter {p['sglpf']:g} Hz  -> leancheck {args.target:g}")
-        try:
-            m, fw = rig.trial(p)
-        except LinkError as e:
-            if not rig.link.alive:
-                raise
-            print(f"    refused/failed: {e}")
-            rig.safe_stop()
-            continue
-        rows.append(dict(trial=n, stage="manual", xm=0, **p, **m, **fw))
-        print(f"    cost {m['cost']:.3f}  shake-before {m['idle_sd']} deg  held {m['hold_mean']} +/- {m['hold_sd']} deg  reached {m['reach']}  overshoot {m['over']}  final err {m['final_err']} deg  "
-              f"ring {m['ring']} deg  vane chatter {m['vane_hf']} deg  limited {m['sat']}  {m['flag'] or 'ok'}")
-        _write_results(rows, outdir)
-        wait = int(args.cooldown)
-        if wait > 0:
-            print(f"    resting {wait} s (motor off) ...", flush=True)
-            for left in range(wait, 0, -1):
-                if left % 15 == 0 or left <= 3:
-                    print(f"      {left} s", flush=True)
-                time.sleep(0.01 if rig.sim else 1)
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("port", nargs="?", default=S.PORT)
-    ap.add_argument("--target", type=float, default=S.TARGET, help="leancheck angle, deg (1..30)")
-    ap.add_argument("--direction", choices=("v1", "v2", "v3", "v4"), default=S.DIRECTION,
+    ap.add_argument("port", nargs="?", default="socket://192.168.4.1:3333")
+    ap.add_argument("--target", type=float, default=8.0, help="leancheck angle, deg (1..30)")
+    ap.add_argument("--direction", choices=("v1", "v2", "v3", "v4"), default="v4",
                     help="lean toward this vane (v1/v3 use the Y gains, v2/v4 the X gains)")
-    ap.add_argument("--hold", type=float, default=S.HOLD, help="Hold percent (7.25 = 1450 us)")
-    ap.add_argument("--manual", action="store_true",
-                    help="skip the search: type your own values (p6.5, d0.39, then Enter to run one leancheck)")
+    ap.add_argument("--hold", type=float, default=8.0, help="Hold percent (8 = 1600 us)")
     ap.add_argument("--arm-wait", type=float, default=3.5)
     ap.add_argument("--settle", type=float, default=2.0, help="seconds at Hold before leancheck")
     ap.add_argument("--cooldown", type=float, default=8.0, help="seconds between trials")
@@ -1095,16 +917,15 @@ def main():
     ap.add_argument("--backoff", type=float, default=0.8,
                     help="after P reaches the target (or rings), also try kp * this and tune D there (1 = skip)")
     ap.add_argument("--margin", type=float, default=0.3, help="a kd change must beat the cost by this much")
-    ap.add_argument("--vlim", type=float, default=S.VANE_LIMIT, help="vane angle limit sent to the stand, deg (max 45)")
+    ap.add_argument("--vlim", type=float, default=40.0, help="vane angle limit sent to the stand, deg (max 45)")
     ap.add_argument("--vanehz", type=int, help="set the servo frame rate (e.g. 330) if the servos run cool and quiet")
     ap.add_argument("--max-kp", type=float, default=12.0)
     ap.add_argument("--max-kd", type=float, default=3.0)
     ap.add_argument("--lpf-min", type=float, default=8.0)
     ap.add_argument("--lpf-max", type=float, default=25.0)
-    ap.add_argument("--mode", choices=("autotune", "ab", "manual"), default=S.MODE, help="see tune_settings.py")
-    ap.add_argument("--start-kp", type=float, default=S.START_P, help="baseline kp (default: what the stand has now)")
-    ap.add_argument("--start-kd", type=float, default=S.START_D, help="baseline kd (default: what the stand has now)")
-    ap.add_argument("--start-lpf", type=float, default=S.GYRO_FILTER, help="gyro filter, Hz (10 chattered least)")
+    ap.add_argument("--start-kp", type=float, help="baseline kp (default: what the stand has now)")
+    ap.add_argument("--start-kd", type=float, help="baseline kd (default: what the stand has now)")
+    ap.add_argument("--start-lpf", type=float, default=10.0, help="gyro filter, Hz (10 chattered least)")
     ap.add_argument("--no-level", action="store_true",
                     help="don't send 'stab level' before each trial (then the stand must already be within 5 deg)")
     ap.add_argument("--abort-lean", type=float, default=25.0, help="stop a trial past this lean, deg")
@@ -1120,14 +941,6 @@ def main():
     if args.analyze:
         analyze_panel_csv(args.analyze, args.target if "--target" in sys.argv else None)
         return
-    if args.mode == "ab":                  # the A/B comparison lives in ab_test.py; it reads the same settings
-        import ab_test
-        sys.argv = [sys.argv[0], args.port] + (["--sim", "--rest", "1"] if args.sim else [])
-        return ab_test.main()
-    if args.mode == "manual":
-        args.manual = True
-        if args.start_kp is None or "--start-kp" not in sys.argv:
-            args.start_kp, args.start_kd = S.CUSTOM_P, S.CUSTOM_D
     if not 1 <= args.target <= 30:
         sys.exit("--target must be 1..30")
 
@@ -1178,11 +991,6 @@ Before you continue:
                             f"--max-kp {args.max_kp:g} / --max-kd {args.max_kd:g}; pass --start-kp/--start-kd")
         print(f"leaning toward {args.direction.upper()}: tuning {tuned[0]}/{tuned[1]}; "
               f"baseline starts from kp {args.start_kp:g}, kd {args.start_kd:g}, gyro filter {args.start_lpf:g} Hz")
-        if args.manual:
-            manual_prompt(rig, args, outdir, rows)
-            rig.safe_stop()
-            link.close()
-            return
         tune(rig, args, outdir, rows, state)
     except KeyboardInterrupt:
         print("\nCtrl-C: stopping")
