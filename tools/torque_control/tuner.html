@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Booster control tuning</title>
+<style>
+:root{color-scheme:dark;--bg:#111820;--panel:#1a242e;--ink:#e8eef5;--muted:#a9bacb;--line:#344452;--accent:#80cbb6;--orange:#ffb075;--blue:#8cbbff;--purple:#c8a8ff;--red:#ff9292;font:15px/1.45 system-ui,sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink)}button,input,select,textarea{font:inherit}button,select{cursor:pointer}button{background:#283b49;color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:9px 14px}button.primary{background:var(--accent);color:#10231e;font-weight:700;border:0}button:hover{filter:brightness(1.12)}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--accent)}header{padding:22px 28px 15px;border-bottom:1px solid var(--line)}header h1{font-size:25px;margin:0 0 5px;font-weight:650}header p{margin:0;color:var(--muted);max-width:1000px;font-size:13px}.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:15px}.toolbar label{font-size:13px}select,input[type=number],textarea{background:#111a22;border:1px solid var(--line);color:var(--ink);border-radius:5px;padding:5px}.tag{font-size:11px;color:var(--accent);letter-spacing:.07em;font-weight:700;margin-bottom:5px}.layout{display:grid;grid-template-columns:330px 1fr;gap:18px;padding:18px 24px;max-width:1700px;margin:auto}.sidebar{min-width:0}.panel,details{background:var(--panel);border:1px solid var(--line);border-radius:10px}details{margin-bottom:10px}summary{padding:12px 14px;cursor:pointer;font-weight:600}.fields{padding:0 14px 14px}.field{margin:11px 0}.field .label{display:flex;justify-content:space-between;font-size:12px;gap:8px;margin-bottom:4px;color:var(--muted)}.field .label strong{color:var(--ink);font-weight:500}.field .pair{display:flex;gap:10px;align-items:center}.field input[type=range]{width:100%;accent-color:var(--accent);min-width:0}.field input[type=number]{width:90px;font-variant-numeric:tabular-nums}h2{font-size:15px;margin:0 0 12px}h3{font-size:13px;margin:14px 0 7px;color:var(--muted)}.hint{font-size:12px;color:var(--muted)}.main{min-width:0}.metrics{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:12px}.metric{padding:12px;background:var(--panel);border-radius:8px;border:1px solid var(--line)}.metric span{display:block;font-size:11px;color:var(--muted)}.metric b{font-size:21px;font-weight:550}.visuals{display:grid;grid-template-columns:1.2fr 1fr;gap:12px;margin-bottom:12px}.panel{padding:15px}.visuals canvas{width:100%;height:240px;display:block}.charts{display:grid;grid-template-columns:1fr 1fr;gap:12px}.charts canvas{height:185px;width:100%;display:block}.legend{display:flex;gap:13px;flex-wrap:wrap;font-size:11px;color:var(--muted)}.legend i{display:inline-block;width:13px;height:3px;vertical-align:middle;margin-right:4px}.scrub{display:flex;gap:12px;align-items:center;margin:12px 0}.scrub input{flex:1;accent-color:var(--accent)}table{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}th,td{text-align:right;padding:7px;border-bottom:1px solid var(--line)}th:first-child,td:first-child{text-align:left}textarea{width:100%;font:12px/1.5 ui-monospace,monospace;min-height:180px}.wide{grid-column:1/-1}.notice{padding:10px 14px;border-radius:6px;background:#263a3b;color:#ccece2;margin-bottom:12px;font-size:12px}.notice.error{background:#472a2e;color:#ffd7d7}.hidden{display:none}.file{display:none}.actions{display:flex;gap:7px;flex-wrap:wrap;margin:10px 0}.footer{padding:14px 28px;color:var(--muted);font-size:12px}.tick{display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:12px}.value{font-variant-numeric:tabular-nums}.eq{font:13px/1.7 ui-monospace,monospace;color:var(--muted)}
+@media(max-width:1100px){.layout{grid-template-columns:285px 1fr;padding:12px}.metrics{grid-template-columns:repeat(3,1fr)}.visuals{grid-template-columns:1fr}.charts{grid-template-columns:1fr}}
+@media(max-width:700px){header{padding:16px}.layout{display:flex;flex-direction:column}.sidebar{order:2}.metrics{grid-template-columns:repeat(2,1fr)}.charts{grid-template-columns:1fr}.toolbar button{padding:8px}.visuals canvas{height:220px}}
+</style></head><body>
+<header><div class="tag">REV D2 · SIMULATION ONLY · NO HARDWARE CONNECTION</div><h1>Booster control tuning</h1><p>Adjust the controller, compare physics and lookup conversion, and inspect the four vane commands. Parameters are estimates; the default lookup is synthetic. No horizontal position controller, tower, or contact model is included.</p>
+<div class="toolbar"><label for="method">Force → angle</label><select id="method"><option value="physics">Physics model</option><option value="lookup">Lookup table</option></select><button class="primary" id="run">Run simulation</button><button id="reset">Reset example</button><button id="export">Export settings JSON</button><button id="headerExport">Export C++ settings</button><button id="csvExport">Export run CSV</button><button id="import">Import settings</button><input type="file" accept=".json" id="file" class="file"></div></header>
+<div class="layout"><aside class="sidebar">
+<details open><summary>Controller gains</summary><div class="fields" id="gains"><div class="hint">Torque outputs in N·m. Angles/rates use radians internally. z uses spin damping only.</div></div></details>
+<details><summary>Response-based starting gains</summary><div class="fields" id="response"><button id="calculate">Calculate x/y gains from inertia</button><p class="hint">Kp = I ωn²; Kd = 2I ζωn. This does not tune away delay or saturation.</p></div></details>
+<details><summary>Vehicle and CG</summary><div class="fields" id="vehicle"></div></details>
+<details><summary>Physics force model</summary><div class="fields" id="aero"><div class="eq">F = ½ρV²S cδ η δ<br>V² = Vref² × T/Tref</div></div></details>
+<details><summary>Actuators and propulsion</summary><div class="fields" id="actuators"></div></details>
+<details><summary>Vertical control</summary><div class="fields" id="vertical"><label class="tick"><input type="checkbox" id="verticalEnabled" checked> Simulate height PD loop</label><div class="hint">Height and vertical velocity are perfect simulator states. A hardware height estimator is not implemented.</div></div></details>
+<details><summary>Sensor delay and filtering</summary><div class="fields" id="sensors"></div></details>
+<details><summary>Initial state and disturbances</summary><div class="fields" id="scenario"></div></details>
+<details><summary>Plant/model mismatch</summary><div class="fields" id="truth"><div class="hint">The plant uses physics with these perturbations. A table controller is therefore tested against a different, assumed plant—not validated hardware.</div></div></details>
+<details><summary>Lookup grids</summary><div class="fields"><p class="hint">One grid shared by all vanes, or an array of four. Forces in N; angles in degrees. Monotonic pre-stall branch only. No provenance fields required.</p><textarea id="tableEditor" aria-label="Lookup grids JSON" spellcheck="false"></textarea><div class="actions"><button id="applyTable">Apply table</button><button id="seedTable">Restore synthetic example</button></div><span class="hint" id="tableStatus">Synthetic example</span></div></details>
+<details><summary>Per-vane linkages</summary><div class="fields"><p class="hint">Four angle-to-pulse calibrations. Decreasing pulse order supports reversed servos. Calibrate your actual horn/linkage; these points are examples.</p><textarea id="linkEditor" aria-label="Linkage calibration JSON" spellcheck="false"></textarea><button id="applyLinks">Apply linkages</button></div></details>
+</aside><main class="main">
+<div id="status" class="notice" role="status">Ready</div>
+<div class="metrics" id="metrics"></div>
+<div class="visuals"><section class="panel"><h2>Attitude and translation</h2><canvas id="body" aria-label="Animated booster attitude in three dimensions"></canvas><div class="hint" id="pose"></div></section><section class="panel"><h2>Vanes and lateral forces · nose view</h2><canvas id="vanes" aria-label="Four vanes with current lateral force arrows"></canvas><div class="hint">S = outside servo. Arrows = force on vehicle. Blade width indicates deflection magnitude.</div></section></div>
+<div class="scrub"><button id="play">▶ Play</button><input id="time" type="range" min="0" max="1" value="0" step="1" aria-label="Simulation time"><span id="clock" class="value">0.00 s</span></div>
+<div class="charts">
+<section class="panel"><h2>Tilt errors</h2><canvas id="tiltPlot" aria-label="Tilt about x and y versus time"></canvas><div class="legend"><span><i style="background:var(--orange)"></i>x tilt, °</span><span><i style="background:var(--blue)"></i>y tilt, °</span></div></section>
+<section class="panel"><h2>Spin rate about z</h2><canvas id="spinPlot" aria-label="Spin rate versus time"></canvas><div class="legend"><span><i style="background:var(--purple)"></i>z rate, °/s</span></div></section>
+<section class="panel"><h2>Height</h2><canvas id="heightPlot" aria-label="Height and target height versus time"></canvas><div class="legend"><span><i style="background:var(--accent)"></i>actual, m</span><span>− − target</span></div></section>
+<section class="panel"><h2>Actual vane deflections</h2><canvas id="anglePlot" aria-label="Four vane angles versus time"></canvas><div class="legend"><span><i style="background:var(--orange)"></i>V1</span><span><i style="background:var(--blue)"></i>V2</span><span><i style="background:var(--purple)"></i>V3</span><span><i style="background:var(--accent)"></i>V4</span></div></section>
+<section class="panel"><h2>Fan thrust</h2><canvas id="thrustPlot" aria-label="Actual and commanded thrust versus time"></canvas><div class="legend"><span><i style="background:var(--accent)"></i>actual, N</span><span><i style="background:var(--orange)"></i>command, N</span></div></section>
+<section class="panel"><h2>Horizontal drift</h2><canvas id="driftPlot" aria-label="Horizontal positions versus time"></canvas><div class="legend"><span><i style="background:var(--orange)"></i>x, m</span><span><i style="background:var(--blue)"></i>y, m</span><span>No position-hold loop</span></div></section>
+</div>
+<section class="panel" style="margin-top:12px"><h2>Actuators at selected time</h2><table><thead><tr><th>Vane</th><th>Lateral force, N</th><th>Actual angle, °</th><th>Servo pulse, μs</th></tr></thead><tbody id="actuatorRows"></tbody></table><p class="hint" id="allocation"></p></section>
+</main></div><div class="footer">Includes 6-DOF rigid-body motion, small-tilt attitude control, constrained mixer, servo lag/rate/refresh, fan lag, approximate vane drag, delay/noise, CG offset and simple wind drag. Does not model flexible structure, exact EDF wake, rotor reaction, power electronics, collisions, or firmware timing.</div>
+<script>
+/* Standalone simulation engine. Browser and Node; no hardware or network access. */
+(function(root){
+'use strict';
+const D=Math.PI/180,G=9.80665,clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+const add=(a,b)=>a.map((x,i)=>x+b[i]),sub=(a,b)=>a.map((x,i)=>x-b[i]),mul=(a,s)=>a.map(x=>x*s);
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const norm=a=>Math.hypot(...a),unit=a=>mul(a,1/norm(a));
+const qm=(a,b)=>[a[0]*b[0]-a[1]*b[1]-a[2]*b[2]-a[3]*b[3],a[0]*b[1]+a[1]*b[0]+a[2]*b[3]-a[3]*b[2],a[0]*b[2]-a[1]*b[3]+a[2]*b[0]+a[3]*b[1],a[0]*b[3]+a[1]*b[2]-a[2]*b[1]+a[3]*b[0]];
+const qc=q=>[q[0],-q[1],-q[2],-q[3]],rot=(q,v)=>qm(qm(q,[0,...v]),qc(q)).slice(1);
+const axisQ=(a,t)=>[Math.cos(t/2),...mul(a,Math.sin(t/2))];
+const defaults={method:'physics',mass:1.448,cgz:.204,cgx:0,cgy:0,hinge:.034,radius:.0215,Ix:.0247,Iy:.0247,Iz:.0014,
+ kpX:.2223,kdX:.1482,kpY:.2223,kdY:.1482,kdZ:.005,wn:3,zeta:1,
+ rho:1.225,area:.00105,slope:2.46,eta:.9,vref:47.5,tref:14.2,tmin:8,tmax:20.4,linear:15,
+ limit:15,servoTau:.06,servoRate:120,servoHz:50,motorTau:.12,thrustMax:20.4,
+ vertical:true,kpHeight:2,kdHeight:2.8,baseThrust:14.2,axialLoss:.08,
+ initialX:5,initialY:-3,initialSpin:20,initialHeight:1,targetHeight:1,
+ initialVx:0,initialVy:0,initialVz:0,windX:0,windY:0,dragArea:.03,dragCd:1,
+ delay:20,noiseAngle:0,noiseRate:0,rateCutoff:15,controlHz:100,
+ duration:8,dt:.002,truthScale:1,curvature:0,stall:22,disturbanceX:0,disturbanceY:0,disturbanceZ:0,
+ effectiveness:[1,1,1,1]};
+function demoTable(){return {angle_deg:[-15,-10,-5,0,5,10,15],thrust_N:[8,14.2,20.4],force_N:[[-.40,-.30,-.16,0,.16,.30,.40],[-.71,-.53,-.28,0,.28,.53,.71],[-1.02,-.76,-.40,0,.40,.76,1.02]]};}
+function demoLinks(){return Array.from({length:4},()=>({vane_deg:[-15,0,15],pulse_us:[1100,1500,1900]}));}
+function segment(a,x){let j=0;while(j<a.length-2&&x>a[j+1])j++;return j;}
+function interp(a,b,x){const j=segment(a,x),u=(x-a[j])/(a[j+1]-a[j]);return b[j]+u*(b[j+1]-b[j]);}
+function validateTable(t){
+ if(!t||!Array.isArray(t.angle_deg)||!Array.isArray(t.thrust_N)||!Array.isArray(t.force_N))throw Error('Lookup needs angle_deg, thrust_N and force_N arrays.');
+ const a=t.angle_deg,b=t.thrust_N,z=a.indexOf(0);
+ if(a.length<3||a.length>65||b.length<2||b.length>32||a[0]>=0||a.at(-1)<=0||z<0)throw Error('Lookup needs 3+ angles including zero/both signs, and 2+ thrust levels.');
+ if(a.some((v,i)=>!Number.isFinite(v)||Math.abs(v)>=90||(i&&v<=a[i-1]))||b.some((v,i)=>!Number.isFinite(v)||v<=0||(i&&v<=b[i-1])))throw Error('Lookup axes must be finite and strictly increasing.');
+ if(t.force_N.length!==b.length||t.force_N.some(r=>!Array.isArray(r)||r.length!==a.length||Math.abs(r[z])>1e-5||r.some((v,i)=>!Number.isFinite(v)||(i&&v<=r[i-1]))))throw Error('Lookup force rows must be complete, zero at neutral and strictly increasing (pre-stall).');
+}
+function normalizeTables(t){const a=Array.isArray(t)?t:[t,t,t,t];if(a.length!==4)throw Error('Supply one lookup grid or four grids.');a.forEach(validateTable);return a;}
+function validateLinks(ls){
+ if(!Array.isArray(ls)||ls.length!==4)throw Error('Supply four linkage calibrations.');
+ ls.forEach(l=>{const a=l.vane_deg,p=l.pulse_us;if(!Array.isArray(a)||!Array.isArray(p)||a.length<3||a.length!==p.length||a[0]>=0||a.at(-1)<=0)throw Error('Each linkage needs 3+ ordered vane angles covering zero.');
+ const sign=Math.sign(p[1]-p[0]);if(!sign||a.some((v,i)=>!Number.isFinite(v)||(i&&v<=a[i-1]))||p.some((v,i)=>!Number.isFinite(v)||v<500||v>2500||(i&&Math.sign(v-p[i-1])!==sign)))throw Error('Linkage angles and pulse must be monotonic; pulse range 500–2500 us.');});
+}
+function tableAt(t,T){if(T<t.thrust_N[0]-1e-6||T>t.thrust_N.at(-1)+1e-6)throw Error('Fan thrust outside lookup calibration range.');const i=segment(t.thrust_N,T),u=(T-t.thrust_N[i])/(t.thrust_N[i+1]-t.thrust_N[i]);return t.force_N[i].map((f,j)=>f+u*(t.force_N[i+1][j]-f));}
+function stiffness(c,T,i=0){return .5*c.rho*c.vref*c.vref*(T/c.tref)*c.area*c.slope*c.eta*c.effectiveness[i];}
+function mix(t,L,a){const x=t[0]/(2*L),y=t[1]/(2*L),z=t[2]/(4*a);return[x+z,y+z,-x+z,-y+z];}
+function allocate(c,torque,T,tables,links){
+ const raw=mix(torque,c.cgz-c.hinge,c.radius);let scale=1;
+ const rows=tables.map(t=>c.method==='lookup'?tableAt(t,T):null);
+ const limits=links.map((l,i)=>{
+  const lo=Math.max(-c.limit,l.vane_deg[0],c.method==='lookup'?tables[i].angle_deg[0]:-c.linear)*D;
+  const hi=Math.min(c.limit,l.vane_deg.at(-1),c.method==='lookup'?tables[i].angle_deg.at(-1):c.linear)*D;
+  if(lo>=0||hi<=0)throw Error('Vane/model/linkage ranges must overlap around zero.');return[lo,hi];});
+ const fwd=(i,a)=>c.method==='lookup'?interp(tables[i].angle_deg,rows[i],a/D):stiffness(c,T,i)*a;
+ for(let i=0;i<4;i++){const lo=fwd(i,limits[i][0]),hi=fwd(i,limits[i][1]);if(raw[i]>hi)scale=Math.min(scale,hi/raw[i]);if(raw[i]<lo)scale=Math.min(scale,lo/raw[i]);}
+ const forces=raw.map(f=>f*scale),angles=forces.map((f,i)=>c.method==='lookup'?interp(rows[i],tables[i].angle_deg,f)*D:f/stiffness(c,T,i));
+ return {forces,angles,scale,pulses:angles.map((a,i)=>interp(links[i].vane_deg,links[i].pulse_us,a/D))};
+}
+function validateConfig(c){
+ for(const[k,v]of Object.entries(c))if(typeof v==='number'&&!Number.isFinite(v))throw Error(k+' must be finite.');
+ for(const k of ['mass','Ix','Iy','Iz','radius','rho','area','slope','eta','vref','tref','tmin','tmax','limit','servoRate','servoHz','thrustMax','duration','dt','controlHz','linear','stall'])if(!(c[k]>0))throw Error(k+' must be positive.');
+ for(const k of ['kpX','kdX','kpY','kdY','kdZ','kpHeight','kdHeight','servoTau','motorTau','rateCutoff','delay','noiseAngle','noiseRate','curvature','axialLoss','dragArea','dragCd'])if(c[k]<0)throw Error(k+' cannot be negative.');
+ if(c.eta>1||c.axialLoss>.5||c.curvature>.6||c.cgz<=c.hinge||c.tmax<=c.tmin||c.limit>=45||c.linear>=45||c.duration>30||c.dt<.0005||c.dt>.005||c.controlHz>250||c.servoHz>400||c.delay>250)throw Error('Configuration exceeds simulator limits.');
+ if(!['physics','lookup'].includes(c.method)||!Array.isArray(c.effectiveness)||c.effectiveness.length!==4||c.effectiveness.some(x=>!Number.isFinite(x)||x<=0))throw Error('Invalid method or per-vane effectiveness.');
+ if(c.truthScale<=0||c.initialHeight<=0||c.targetHeight<=0)throw Error('Truth scale and heights must be positive.');
+}
+function run(settings,tableInput=demoTable(),links=demoLinks()){
+ const c={...defaults,...settings};validateConfig(c);const tables=normalizeTables(tableInput);validateLinks(links);
+ let q=unit(qm(axisQ([1,0,0],c.initialX*D),axisQ([0,1,0],c.initialY*D))),w=[0,0,c.initialSpin*D],pos=[0,0,c.initialHeight],vel=[c.initialVx,c.initialVy,c.initialVz];
+ let T=c.mass*G,commandT=T,allocation={angles:[0,0,0,0],forces:[0,0,0,0],scale:1,pulses:links.map(l=>interp(l.vane_deg,l.pulse_us,0))};
+ let pulses=[...allocation.pulses],targets=[...pulses],nextCtrl=0,nextServo=0,filtered=[...w];
+ const history=[],records=[];let seed=42,issue='',limitedSamples=0,totalSamples=0,maxTilt=0,maxAngle=0;
+ function noise(){seed=(Math.imul(1664525,seed)+1013904223)>>>0;return(seed/4294967296-.5)*Math.sqrt(12);}
+ for(let step=0;step<=Math.round(c.duration/c.dt);step++){
+  const time=step*c.dt,up=rot(qc(q),[0,0,1]);history.push({up:[...up],w:[...w]});
+  if(time+1e-9>=nextCtrl){
+   nextCtrl+=1/c.controlHz;
+   const delayed=history[Math.max(0,history.length-1-Math.round(c.delay/1000/c.dt))];
+   const sensed=unit(add(delayed.up,[noise()*c.noiseAngle*D,noise()*c.noiseAngle*D,0]));
+   const alpha=c.rateCutoff===0?1:1-Math.exp(-2*Math.PI*c.rateCutoff/c.controlHz);
+   filtered=filtered.map((v,i)=>v+alpha*(delayed.w[i]+noise()*c.noiseRate*D-v));
+   const s=Math.hypot(sensed[0],sensed[1]),angle=Math.atan2(s,sensed[2]);
+   const ex=s<1e-9?0:angle*sensed[1]/s,ey=s<1e-9?0:-angle*sensed[0]/s;
+   const torque=[-c.kpX*ex-c.kdX*filtered[0],-c.kpY*ey-c.kdY*filtered[1],-c.kdZ*filtered[2]];
+   const Rzz=rot(q,[0,0,1])[2];
+   commandT=c.vertical?c.mass*(G+c.kpHeight*(c.targetHeight-pos[2])-c.kdHeight*vel[2])/Math.max(.3,Rzz):c.baseThrust;
+   commandT=clamp(commandT,0,c.thrustMax);
+   try{
+    if(T<c.tmin||T>c.tmax)throw Error('Fan thrust outside configured model range.');
+    allocation=allocate(c,torque,T,tables,links);
+   }catch(e){issue=e.message;break;}
+   limitedSamples+=allocation.scale<.999?1:0;totalSamples++;
+  }
+  if(time+1e-9>=nextServo){nextServo+=1/c.servoHz;targets=[...allocation.pulses];}
+  for(let i=0;i<4;i++){
+   const l=links[i],gain=Math.abs((l.pulse_us.at(-1)-l.pulse_us[0])/((l.vane_deg.at(-1)-l.vane_deg[0])*D));
+   const change=(targets[i]-pulses[i])*(c.servoTau===0?1:1-Math.exp(-c.dt/c.servoTau));
+   pulses[i]+=clamp(change,-gain*c.servoRate*D*c.dt,gain*c.servoRate*D*c.dt);
+  }
+  const actualAngles=pulses.map((p,i)=>{let a=links[i].pulse_us,b=links[i].vane_deg;if(a[0]>a.at(-1)){a=[...a].reverse();b=[...b].reverse();}return interp(a,b,p)*D;});
+  T+=(commandT-T)*(c.motorTau===0?1:1-Math.exp(-c.dt/c.motorTau));
+  // Plant uses independent force effectiveness/curvature; neither controller
+  // receives the true nonlinearity. This exposes model mismatch, not real CFD.
+  const fs=actualAngles.map((d,i)=>{
+   const a=clamp(d,-c.stall*D,c.stall*D),shape=a*(1-c.curvature*Math.pow(Math.abs(a)/(c.stall*D),2));
+   return stiffness(c,T,i)*c.truthScale*shape*(Math.abs(d)>c.stall*D?(c.stall*D)/Math.abs(d):1);
+  });
+  const loss=clamp(c.axialLoss/4*actualAngles.reduce((v,a)=>v+Math.pow(a/(c.limit*D),2),0),0,.5);
+  let bodyForce=[0,0,T*(1-loss)];let torque=cross([-c.cgx,-c.cgy,-c.cgz],bodyForce);
+  for(let i=0;i<4;i++){
+   const a=i*Math.PI/2,r=[c.radius*Math.cos(a)-c.cgx,c.radius*Math.sin(a)-c.cgy,c.hinge-c.cgz];
+   const f=[-fs[i]*Math.sin(a),fs[i]*Math.cos(a),0];bodyForce=add(bodyForce,f);torque=add(torque,cross(r,f));
+  }
+  torque=add(torque,[c.disturbanceX,c.disturbanceY,c.disturbanceZ]);
+  const I=[c.Ix,c.Iy,c.Iz],gyroscopic=cross(w,w.map((v,i)=>v*I[i])),wdot=torque.map((v,i)=>(v-gyroscopic[i])/I[i]);
+  const wm=add(w,mul(wdot,c.dt/2));q=unit(add(q,mul(qm(q,[0,...wm]),c.dt/2)));w=add(w,mul(wdot,c.dt));
+  const relative=[c.windX-vel[0],c.windY-vel[1],-vel[2]];
+  const drag=mul(relative,.5*c.rho*c.dragCd*c.dragArea*norm(relative));
+  const acc=add(mul(add(rot(q,bodyForce),drag),1/c.mass),[0,0,-G]);
+  pos=add(pos,add(mul(vel,c.dt),mul(acc,.5*c.dt*c.dt)));vel=add(vel,mul(acc,c.dt));
+  const u=rot(qc(q),[0,0,1]),tilt=Math.acos(clamp(u[2],-1,1))/D;
+  maxTilt=Math.max(maxTilt,tilt);maxAngle=Math.max(maxAngle,...actualAngles.map(a=>Math.abs(a)/D));
+  if(step%5===0)records.push({t:time,xTilt:Math.atan2(u[1],u[2])/D,yTilt:Math.atan2(-u[0],u[2])/D,spin:w[2]/D,
+   height:pos[2],vx:vel[0],vy:vel[1],x:pos[0],y:pos[1],thrust:T,commandT,scale:allocation.scale,
+   angle:actualAngles.map(a=>a/D),pulse:[...pulses],force:[...fs],q:[...q]});
+  if(![...q,...w,...pos,...vel].every(Number.isFinite)){issue='Numerical divergence';break;}
+  if(pos[2]<=0){issue='Floor contact: no landing/contact dynamics modeled';break;}
+  if(tilt>60){issue='Tilt exceeded 60°: outside near-hover controller scope';break;}
+ }
+ const last=records.at(-1);let settle=null;
+ if(records.length&&Math.hypot(last.xTilt,last.yTilt)<1){let j=records.length-1;while(j>=0&&Math.hypot(records[j].xTilt,records[j].yTilt)<1)j--;settle=records[j+1]?.t??0;}
+ return{records,issue,summary:{maxTilt,maxAngle,settle,limitedPercent:100*limitedSamples/Math.max(1,totalSamples),finalTilt:last?Math.hypot(last.xTilt,last.yTilt):NaN,
+  finalSpin:last?.spin,finalHeight:last?.height,drift:last?Math.hypot(last.x,last.y):NaN},config:c};
+}
+const api={D,G,defaults,demoTable,demoLinks,validateTable,normalizeTables,validateLinks,validateConfig,stiffness,mix,allocate,run,rot};
+root.BoosterSim=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
+})(typeof globalThis!=='undefined'?globalThis:this);
+
+(function(){
+'use strict';
+const S=BoosterSim,$=id=>document.getElementById(id),clamp=(x,a,b)=>Math.max(a,Math.min(b,x)),C={orange:'#ffb075',blue:'#8cbbff',purple:'#c8a8ff',green:'#80cbb6',muted:'#a9bacb',line:'#344452',ink:'#e8eef5'};
+let cfg=JSON.parse(JSON.stringify(S.defaults)),table=S.demoTable(),links=S.demoLinks(),run=null,index=0,playing=false,lastFrame=0,accum=0;
+const fields={
+ gains:[['kpX','x proportional','N·m/rad',0,1,.001],['kdX','x damping','N·m·s/rad',0,.5,.001],['kpY','y proportional','N·m/rad',0,1,.001],['kdY','y damping','N·m·s/rad',0,.5,.001],['kdZ','z spin damping','N·m·s/rad',0,.05,.0001]],
+ response:[['wn','Natural frequency','rad/s',.3,10,.1],['zeta','Damping ratio','',.1,2.5,.05]],
+ vehicle:[['mass','Mass','kg',.5,3,.001],['cgz','Axial CG from nozzle','m',.08,.4,.001],['cgx','Radial CG x','m',-.025,.025,.001],['cgy','Radial CG y','m',-.025,.025,.001],['hinge','Vane force height','m',0,.08,.001],['radius','Radial force lever a','m',.005,.05,.0005],['Ix','x inertia','kg·m²',.002,.06,.0001],['Iy','y inertia','kg·m²',.002,.06,.0001],['Iz','z inertia (estimate)','kg·m²',.0002,.008,.0001]],
+ aero:[['rho','Air density','kg/m³',.8,1.5,.005],['area','Area per vane','m²',.0002,.002,.00001],['slope','Lift slope','1/rad',.5,5,.01],['eta','Flow effectiveness','',.1,1,.01],['vref','Reference air speed','m/s',15,80,.5],['tref','Reference fan thrust','N',5,24,.1],['tmin','Minimum calibrated thrust','N',.5,15,.1],['tmax','Maximum calibrated thrust','N',15,40,.1],['linear','Linear-model angle limit','°',2,25,.5]],
+ actuators:[['limit','Vane command limit','°',2,22,.5],['servoTau','Servo time constant','s',0,.3,.005],['servoRate','Servo vane-equivalent rate','°/s',20,400,5],['servoHz','Servo update rate','Hz',25,333,1],['motorTau','Fan time constant','s',0,.5,.005],['thrustMax','Available maximum thrust','N',10,40,.1],['axialLoss','Axial loss at full deflection','fraction',0,.3,.005]],
+ vertical:[['kpHeight','Height proportional','1/s²',0,10,.1],['kdHeight','Vertical damping','1/s',0,8,.1],['targetHeight','Target height','m',.2,3,.05],['baseThrust','Fixed thrust if loop off','N',1,25,.1]],
+ sensors:[['controlHz','Control update rate','Hz',25,250,5],['delay','Attitude/rate delay','ms',0,150,1],['rateCutoff','Rate filter cutoff (0 = off)','Hz',0,50,.5],['noiseAngle','Attitude noise RMS','°',0,3,.05],['noiseRate','Rate noise RMS','°/s',0,5,.1]],
+ scenario:[['initialX','Initial x tilt','°',-25,25,.5],['initialY','Initial y tilt','°',-25,25,.5],['initialSpin','Initial spin','°/s',-100,100,1],['initialHeight','Initial height','m',.2,3,.05],['initialVx','Initial x velocity','m/s',-2,2,.05],['initialVy','Initial y velocity','m/s',-2,2,.05],['initialVz','Initial vertical velocity','m/s',-2,2,.05],['windX','Wind x','m/s',-5,5,.1],['windY','Wind y','m/s',-5,5,.1],['duration','Duration','s',2,20,.5],['dt','Integration step','s',.0005,.005,.0005]],
+ truth:[['truthScale','True force / model force','',.3,1.8,.01],['curvature','True force curvature','',0,.6,.01],['stall','Plant stall angle','°',10,35,.5],['dragArea','Drag reference area','m²',.001,.1,.001],['dragCd','Body drag coefficient','',0,2,.05],['disturbanceX','Constant x disturbance','N·m',-.05,.05,.001],['disturbanceY','Constant y disturbance','N·m',-.05,.05,.001],['disturbanceZ','Constant z disturbance','N·m',-.01,.01,.0001]]
+};
+function field(def,host){const[k,name,units,min,max,step]=def;const div=document.createElement('div');div.className='field';div.innerHTML=`<label class="label" for="n-${k}"><strong>${name}</strong><span>${units}</span></label><div class="pair"><input type="range" id="r-${k}" min="${min}" max="${max}" step="${step}" aria-label="${name}"><input type="number" id="n-${k}" min="${min}" max="${max}" step="${step}" aria-label="${name} value"></div>`;host.appendChild(div);
+ const r=$('r-'+k),n=$('n-'+k);r.value=n.value=cfg[k];
+ r.oninput=()=>{n.value=r.value;cfg[k]=+r.value;};r.onchange=requestRun;
+ n.onchange=()=>{if(n.value===''){status('Enter a number for '+name,true);return;}cfg[k]=+n.value;r.value=n.value;requestRun();};}
+for(const [group,defs]of Object.entries(fields))defs.forEach(d=>field(d,$(group)));
+for(let i=0;i<4;i++){
+ const d=document.createElement('div');d.className='field';d.innerHTML=`<label class="label" for="eff${i}">V${i+1} force multiplier</label><input type="number" id="eff${i}" value="1" min="0.1" max="2" step="0.05">`;$('truth').appendChild(d);
+ $('eff'+i).onchange=()=>{cfg.effectiveness[i]=+$('eff'+i).value;requestRun();};
+}
+function sync(){for(const defs of Object.values(fields))for(const[k]of defs)$('r-'+k).value=$('n-'+k).value=cfg[k];$('method').value=cfg.method;$('verticalEnabled').checked=cfg.vertical;for(let i=0;i<4;i++)$('eff'+i).value=cfg.effectiveness[i];$('tableEditor').value=JSON.stringify(table,null,2);$('linkEditor').value=JSON.stringify(links,null,2);}
+function status(t,error=false){$('status').textContent=t;$('status').className='notice'+(error?' error':'');}
+let timer;function requestRun(){clearTimeout(timer);timer=setTimeout(simulate,100);}
+function simulate(){playing=false;$('play').textContent='▶ Play';try{const result=S.run(cfg,table,links);if(!result.records.length)throw Error(result.issue||'No valid simulation samples.');run=result;index=0;$('time').max=Math.max(0,run.records.length-1);$('time').value=0;
+ const s=run.summary;const cards=[['Tilt settling (<1°)',s.settle===null?'Not settled':s.settle.toFixed(2)+' s'],['Final tilt',s.finalTilt.toFixed(3)+'°'],['Limited control samples',s.limitedPercent.toFixed(1)+'%'],['Maximum vane angle',s.maxAngle.toFixed(2)+'°'],['Horizontal drift',s.drift.toFixed(2)+' m']];
+ $('metrics').innerHTML=cards.map(([k,v])=>`<div class="metric"><span>${k}</span><b>${v}</b></div>`).join('');
+ status(run.issue?run.issue:'Simulation complete. Height/attitude stabilization does not hold horizontal position.',!!run.issue);draw();
+ }catch(e){status(e.message+(run?' Previous valid run remains displayed.':''),true);}}
+function context(id){const canvas=$(id),rect=canvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1;canvas.width=Math.max(1,Math.round(rect.width*dpr));canvas.height=Math.max(1,Math.round(rect.height*dpr));const ctx=canvas.getContext('2d');ctx.scale(dpr,dpr);return{ctx,w:rect.width,h:rect.height};}
+function line(ctx,p,q,color,width=2){ctx.beginPath();ctx.moveTo(...p);ctx.lineTo(...q);ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke();}
+function arrow(ctx,p,q,color){line(ctx,p,q,color,2);const a=Math.atan2(q[1]-p[1],q[0]-p[0]);line(ctx,q,[q[0]-8*Math.cos(a-.45),q[1]-8*Math.sin(a-.45)],color,2);line(ctx,q,[q[0]-8*Math.cos(a+.45),q[1]-8*Math.sin(a+.45)],color,2);}
+function body(rec){const{ctx,w,h}=context('body');const project=v=>[w*.48+v[0]*160+v[1]*65,h*.57-v[2]*150+v[1]*25];
+ for(let i=0;i<3;i++){const v=[0,0,0];v[i]=1;arrow(ctx,project([0,0,0]),project(v),[C.orange,C.blue,C.green][i]);ctx.fillStyle=C.muted;ctx.font='12px system-ui';ctx.fillText(['world x','world y','world z'][i],...project(v));}
+ const length=1.12,r=.105,points=[];for(const z of [-length/2,length/2])for(let i=0;i<16;i++){const a=i*Math.PI/8;points.push(project(S.rot(rec.q,[r*Math.cos(a),r*Math.sin(a),z])));}
+ for(let i=0;i<16;i++){line(ctx,points[i],points[(i+1)%16],C.muted,1);line(ctx,points[i+16],points[16+(i+1)%16],C.green,1);if(i%4===0)line(ctx,points[i],points[i+16],C.ink,2);}
+ const tail=project(S.rot(rec.q,[0,0,-length/2])),tip=project(S.rot(rec.q,[0,0,length/2]));arrow(ctx,tail,tip,C.green);ctx.fillStyle=C.muted;ctx.fillText('nose',tip[0]+8,tip[1]);
+ $('pose').textContent=`t=${rec.t.toFixed(2)} s · height ${rec.height.toFixed(3)} m · x ${rec.x.toFixed(3)} m · y ${rec.y.toFixed(3)} m`;
+}
+function vanes(rec){const{ctx,w,h}=context('vanes'),cx=w/2,cy=h/2,R=Math.min(w*.34,h*.35);ctx.beginPath();ctx.arc(cx,cy,R,0,Math.PI*2);ctx.fillStyle='#233441';ctx.fill();ctx.strokeStyle=C.muted;ctx.stroke();
+ const colors=[C.orange,C.blue,C.purple,C.green];for(let i=0;i<4;i++){const a=i*Math.PI/2,er=[Math.cos(a),-Math.sin(a)],et=[-Math.sin(a),-Math.cos(a)],p=[cx+er[0]*R*.62,cy+er[1]*R*.62];
+ line(ctx,[cx+er[0]*R*.15,cy+er[1]*R*.15],[cx+er[0]*R*.94,cy+er[1]*R*.94],colors[i],4+Math.abs(rec.angle[i])*.35);
+ line(ctx,[cx+er[0]*R*.94,cy+er[1]*R*.94],[cx+er[0]*R*1.16,cy+er[1]*R*1.16],C.muted);
+ ctx.fillStyle='#405366';ctx.fillRect(cx+er[0]*R*1.23-11,cy+er[1]*R*1.23-10,22,20);ctx.fillStyle=C.ink;ctx.font='11px system-ui';ctx.textAlign='center';ctx.fillText('S',cx+er[0]*R*1.23,cy+er[1]*R*1.23+4);
+ const len=clamp(rec.force[i]*85,-R*.8,R*.8);if(Math.abs(len)>1)arrow(ctx,p,[p[0]+et[0]*len,p[1]+et[1]*len],colors[i]);ctx.fillStyle=colors[i];ctx.fillText('V'+(i+1),cx+er[0]*R*.65-et[0]*15,cy+er[1]*R*.65-et[1]*15);}
+ ctx.textAlign='left';}
+function chart(id,series,units,extra=[]){const{ctx,w,h}=context(id),rs=run.records;if(!rs.length)return;const p={l:43,r:10,t:10,b:26},W=w-p.l-p.r,H=h-p.t-p.b;
+ const vals=series.flatMap(s=>rs.map(s.get)).concat(extra);let lo=Math.min(...vals),hi=Math.max(...vals);const pad=Math.max((hi-lo)*.12,units==='m'?.05:1);lo-=pad;hi+=pad;
+ const tmax=rs.at(-1).t||1,X=t=>p.l+t/tmax*W,Y=v=>p.t+(hi-v)/(hi-lo)*H;ctx.font='10px system-ui';ctx.fillStyle=C.muted;
+ for(let i=0;i<4;i++){const y=lo+(hi-lo)*i/3;line(ctx,[p.l,Y(y)],[w-p.r,Y(y)],C.line,1);ctx.fillText(y.toFixed(Math.abs(y)<2?2:1),1,Y(y)+3);}
+ for(let i=0;i<5;i++){const t=tmax*i/4;ctx.fillText(t.toFixed(1)+'s',X(t)-7,h-5);}
+ for(const v of extra){ctx.setLineDash([4,4]);line(ctx,[p.l,Y(v)],[w-p.r,Y(v)],C.muted,1);ctx.setLineDash([]);}
+ for(const s of series){ctx.beginPath();rs.forEach((r,i)=>{if(i)ctx.lineTo(X(r.t),Y(s.get(r)));else ctx.moveTo(X(r.t),Y(s.get(r)));});ctx.strokeStyle=s.color;ctx.lineWidth=1.8;ctx.stroke();}
+ ctx.setLineDash([2,4]);line(ctx,[X(rs[index].t),p.t],[X(rs[index].t),h-p.b],C.ink,1);ctx.setLineDash([]);}
+function draw(){if(!run||!run.records.length)return;index=clamp(index,0,run.records.length-1);const r=run.records[index];body(r);vanes(r);$('time').value=index;$('clock').textContent=r.t.toFixed(2)+' s';
+ chart('tiltPlot',[{get:r=>r.xTilt,color:C.orange},{get:r=>r.yTilt,color:C.blue}],'°',[0]);chart('spinPlot',[{get:r=>r.spin,color:C.purple}],'°/s',[0]);
+ chart('heightPlot',[{get:r=>r.height,color:C.green}],'m',[cfg.targetHeight]);chart('anglePlot',[C.orange,C.blue,C.purple,C.green].map((color,i)=>({color,get:r=>r.angle[i]})),'°',[0]);
+ chart('thrustPlot',[{get:r=>r.thrust,color:C.green},{get:r=>r.commandT,color:C.orange}],'N');chart('driftPlot',[{get:r=>r.x,color:C.orange},{get:r=>r.y,color:C.blue}],'m',[0]);
+ $('actuatorRows').innerHTML=r.angle.map((a,i)=>`<tr><td>V${i+1}</td><td>${r.force[i].toFixed(4)}</td><td>${a.toFixed(3)}</td><td>${r.pulse[i].toFixed(1)}</td></tr>`).join('');$('allocation').textContent=`Torque allocation scale: ${r.scale.toFixed(3)}. A value below 1 means the requested torque exceeded vane authority.`;}
+function download(name,text,type='text/plain'){const url=URL.createObjectURL(new Blob([text],{type})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+function exportHeader(){try{
+ S.validateConfig(cfg);const tables=S.normalizeTables(table);S.validateLinks(links);
+ const n=x=>Number(x).toExponential(9)+'f',arr=(name,v)=>`static const float ${name}[] = {${v.map(n).join(',')}};`;
+ let a=['#pragma once','#include <BoosterControl.h>','// Generated simulator settings. Calibration and hardware integration remain required.','namespace tuned_booster {',
+  `static const booster::Gains gains(${[cfg.kpX,cfg.kdX,cfg.kpY,cfg.kdY,cfg.kdZ].map(n).join(',')});`,
+  `static const booster::Geometry geometry(${n(cfg.cgz-cfg.hinge)},${n(cfg.radius)});`,arr('maxAngle_rad',Array(4).fill(cfg.limit*S.D))];
+ tables.forEach((t,i)=>a.push(arr('tableAngle'+i,t.angle_deg.map(v=>v*S.D)),arr('tableThrust'+i,t.thrust_N),arr('tableForce'+i,t.force_N.flat())));
+ links.forEach((l,i)=>a.push(arr('linkAngle'+i,l.vane_deg.map(v=>v*S.D)),arr('linkPulse'+i,l.pulse_us)));
+ a.push('inline booster::Model makeModel() {',' booster::Model m;',` m.method=booster::Method::${cfg.method==='physics'?'Physics':'Lookup'};`);
+ for(let i=0;i<4;i++){
+  const p={rho_kg_m3:cfg.rho,area_m2:cfg.area,liftSlope_per_rad:cfg.slope,eta:cfg.eta*cfg.effectiveness[i],referenceSpeed_m_s:cfg.vref,referenceThrust_N:cfg.tref,minThrust_N:cfg.tmin,maxThrust_N:cfg.tmax,maxLinearAngle_rad:cfg.linear*S.D};
+  // Keep eta <=1 in C++ by folding individual effectiveness into the lift slope.
+  p.eta=cfg.eta;p.liftSlope_per_rad=cfg.slope*cfg.effectiveness[i];
+  for(const[k,v]of Object.entries(p))a.push(` m.physics[${i}].${k}=${n(v)};`);
+  a.push(` m.table[${i}].angle_rad=tableAngle${i}; m.table[${i}].thrust_N=tableThrust${i}; m.table[${i}].force_N=tableForce${i};`,
+   ` m.table[${i}].angleCount=${tables[i].angle_deg.length}; m.table[${i}].thrustCount=${tables[i].thrust_N.length};`);
+ }
+ a.push(' return m;','}','inline void configureLinkages(booster::Linkage out[4]) {');
+ for(let i=0;i<4;i++)a.push(` out[${i}].vane_rad=linkAngle${i}; out[${i}].pulse_us=linkPulse${i}; out[${i}].count=${links[i].vane_deg.length};`);
+ a.push('}','}');download('TunedBooster.h',a.join('\n')+'\n');
+ }catch(e){status(e.message,true);}}
+$('method').onchange=()=>{cfg.method=$('method').value;requestRun();};$('verticalEnabled').onchange=()=>{cfg.vertical=$('verticalEnabled').checked;requestRun();};$('run').onclick=simulate;
+$('reset').onclick=()=>{cfg=JSON.parse(JSON.stringify(S.defaults));table=S.demoTable();links=S.demoLinks();sync();simulate();};
+$('calculate').onclick=()=>{cfg.kpX=cfg.Ix*cfg.wn**2;cfg.kdX=2*cfg.Ix*cfg.zeta*cfg.wn;cfg.kpY=cfg.Iy*cfg.wn**2;cfg.kdY=2*cfg.Iy*cfg.zeta*cfg.wn;sync();simulate();};
+$('applyTable').onclick=()=>{try{const t=JSON.parse($('tableEditor').value);S.normalizeTables(t);table=t;$('tableStatus').textContent='User-supplied table (measurement status not inferred)';simulate();}catch(e){status(e.message,true);}};
+$('seedTable').onclick=()=>{table=S.demoTable();$('tableEditor').value=JSON.stringify(table,null,2);$('tableStatus').textContent='Synthetic example';simulate();};
+$('applyLinks').onclick=()=>{try{const l=JSON.parse($('linkEditor').value);S.validateLinks(l);links=l;simulate();}catch(e){status(e.message,true);}};
+$('export').onclick=()=>download('booster-settings.json',JSON.stringify({settings:cfg,table,linkages:links},null,2),'application/json');$('headerExport').onclick=exportHeader;
+$('import').onclick=()=>$('file').click();$('file').onchange=async()=>{try{const file=$('file').files[0];if(!file)return;const d=JSON.parse(await file.text());if(!d.settings||!d.table||!d.linkages)throw Error('Settings file needs settings, table and linkages.');const c={...S.defaults,...d.settings};S.validateConfig(c);S.normalizeTables(d.table);S.validateLinks(d.linkages);cfg=c;table=d.table;links=d.linkages;sync();simulate();}catch(e){status(e.message,true);}finally{$('file').value='';}};
+$('csvExport').onclick=()=>{if(!run)return;const header='time_s,tilt_x_deg,tilt_y_deg,spin_deg_s,height_m,x_m,y_m,thrust_N,allocation_scale,v1_deg,v2_deg,v3_deg,v4_deg,v1_us,v2_us,v3_us,v4_us';const lines=run.records.map(r=>[r.t,r.xTilt,r.yTilt,r.spin,r.height,r.x,r.y,r.thrust,r.scale,...r.angle,...r.pulse].map(v=>v.toPrecision(8)).join(','));download('booster-run.csv',[header,...lines].join('\n'),'text/csv');};
+$('time').oninput=()=>{playing=false;$('play').textContent='▶ Play';index=+$('time').value;draw();};
+$('play').onclick=()=>{playing=!playing;if(index===run.records.length-1)index=0;$('play').textContent=playing?'Ⅱ Pause':'▶ Play';lastFrame=0;accum=0;};
+function animate(t){if(playing&&run?.records.length){if(lastFrame){accum+=(t-lastFrame)/1000;while(index<run.records.length-1&&run.records[index+1].t-run.records[index].t<=accum){accum-=run.records[index+1].t-run.records[index].t;index++;}draw();if(index>=run.records.length-1){playing=false;$('play').textContent='▶ Play';}}lastFrame=t;}requestAnimationFrame(animate);}requestAnimationFrame(animate);
+let resizeTimer;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(draw,100);});
+sync();simulate();
+})();
+
+</script></body></html>

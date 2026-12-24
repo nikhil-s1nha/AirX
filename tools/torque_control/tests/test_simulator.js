@@ -1,0 +1,32 @@
+'use strict';
+const assert=require('node:assert/strict');
+const S=require('../tools/tuner_engine.js');
+const near=(a,b,t=1e-7)=>assert.ok(Math.abs(a-b)<t,`${a} vs ${b}`);
+const baseline=S.run(S.defaults);
+assert.equal(baseline.issue,'');assert.equal(baseline.records.length,801);
+assert.ok(baseline.summary.finalTilt<.01);assert.ok(Math.abs(baseline.summary.finalSpin)<.01);
+assert.ok(baseline.summary.drift>1,'No horizontal loop: drift should not falsely vanish.');
+const lookup=S.run({...S.defaults,method:'lookup'});
+assert.equal(lookup.issue,'');assert.ok(lookup.summary.finalTilt<.01);
+const halfStep=S.run({...S.defaults,dt:.001});
+assert.equal(halfStep.issue,'');near(baseline.summary.drift,halfStep.summary.drift,.03);
+const noDamping=S.run({...S.defaults,kdX:0,kdY:0,initialSpin:0});
+assert.ok(noDamping.summary.finalTilt>baseline.summary.finalTilt+.1);
+const badRange=S.run({...S.defaults,tmin:16});assert.match(badRange.issue,/range/);
+assert.throws(()=>S.run({...S.defaults,mass:0}),/positive/);
+assert.throws(()=>S.run({...S.defaults,noiseAngle:-1}),/negative/);
+assert.throws(()=>S.run({...S.defaults,effectiveness:[1,1,0,1]}),/effectiveness/);
+const malformed=S.demoTable();malformed.force_N[1][5]=malformed.force_N[1][4];
+assert.throws(()=>S.validateTable(malformed),/increasing/);
+const reversed=S.demoLinks();reversed.forEach(l=>l.pulse_us.reverse());S.validateLinks(reversed);
+const reversedRun=S.run(S.defaults,S.demoTable(),reversed);
+assert.equal(reversedRun.issue,'');near(reversedRun.summary.drift,baseline.summary.drift,1e-6);
+const c=S.defaults,links=S.demoLinks(),tables=S.normalizeTables(S.demoTable());
+const tau=[-.034219,.019050,-.002];
+for(const method of ['physics','lookup']){
+ const a=S.allocate({...c,method},tau,14.2,tables,links);
+ const L=c.cgz-c.hinge,r=c.radius,f=a.forces;
+ near(L*(f[0]-f[2]),tau[0]);near(L*(f[1]-f[3]),tau[1]);near(r*f.reduce((s,x)=>s+x,0),tau[2]);
+}
+console.log('PASS: simulator defaults, lookup, timestep convergence, damping response, drift, input validation, reversed linkages, and mixer parity.');
+console.log(JSON.stringify({physics:baseline.summary,lookup:lookup.summary},null,2));

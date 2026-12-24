@@ -1,0 +1,23 @@
+<!-- TORQUE-PANEL-BEGIN -->
+<section class="card" id="torque_panel">
+ <h2>Torque controller · physics / lookup</h2>
+ <p class="note">x/y angle PD and z spin damping, in SI units. Uses your existing mount transform, calibrated servo centers and port map. Motor control remains in the main panel. Apply settings only with the motor stopped.</p>
+ <div class="row"><label>Conversion <select id="tc_method"><option value="physics">Physics</option><option value="lookup">Lookup</option></select></label>
+ <button id="tc_read">Read settings</button><button id="tc_apply">Apply values</button><button id="tc_zero">Zero gyro (fan OFF)</button></div>
+ <div class="row"><button id="tc_preview">Preview corrections (neutral outputs)</button><button id="tc_live">Enable stand output</button><button id="tc_off">Stabilizer off</button><button id="tc_legacy">Use legacy</button></div>
+ <p class="note" id="tc_state">Read settings to connect. New modes start in preview. Example force tables cannot drive live output until a complete table is supplied.</p>
+ <div class="sgains" id="tc_fields"></div>
+ <div class="row"><label>ωn rad/s <input id="tc_wn" type="number" value="3" step="0.1" min="0.2" max="10" style="width:65px"></label>
+ <label>ζ <input id="tc_zeta" type="number" value="1" step="0.05" min="0.1" max="3" style="width:65px"></label>
+ <label>Ix kg·m² <input id="tc_ix" type="number" value="0.0247" step="0.0001" style="width:90px"></label>
+ <label>Iy <input id="tc_iy" type="number" value="0.0247" step="0.0001" style="width:90px"></label><button id="tc_calc">Calculate starting x/y gains</button></div>
+ <div class="row"><button id="tc_save">Export tuning JSON</button><label>Import tuning <input id="tc_file" type="file" accept=".json"></label></div>
+ <p class="note" id="tc_values">Torque/force telemetry appears while the new controller is on. /plot lists torque/* signals.</p>
+ <table style="width:100%;font-variant-numeric:tabular-nums"><thead><tr><th>Vane</th><th>Requested force N</th><th>Target vane °</th><th>PWM command μs</th></tr></thead><tbody id="tc_vanes"></tbody></table>
+ <details><summary>Measured force table (optional; lookup live mode)</summary>
+  <p class="note">Paste one grid shared by all vanes, or four grids. Each must have exactly 7 angles (including zero) × 3 positive thrust levels. Keys: angle_deg, thrust_N, force_N (three rows). Angles are force-positive: with tforce=−1, negate mechanical vane angles. Use signed tangential vehicle forces and only the pre-stall branch. The factory table is synthetic and preview-only.</p>
+  <textarea id="tc_table" rows="7" style="width:100%;font-family:monospace" placeholder='{"angle_deg":[-15,-10,-5,0,5,10,15],"thrust_N":[...],"force_N":[[...],[...],[...]]}'></textarea>
+  <button id="tc_upload">Upload complete force table</button>
+ </details>
+</section>
+<!-- TORQUE-PANEL-END -->

@@ -22,6 +22,7 @@
 #include <string.h>
 #include <SD.h>
 #include <Wire.h>
+#include "TorqueStand.h"
 
 // Optional load cell (HX711 on D0 = DOUT, D1 = SCK). 1 needs the library
 // "HX711 Arduino Library" by Bogdan Necula (Library Manager).
@@ -44,7 +45,7 @@ static HX711 hx;
 // low-voltage check, no heartbeat timeout. STOP / OFF, the 1000-2000 µs clamp
 // and the 3 s ESC arming wait stay. Set to 1 to turn the checks back on.
 #ifndef SAFETY_CHECKS
-#define SAFETY_CHECKS 0
+#define SAFETY_CHECKS 1
 #endif
 #ifndef REQUIRE_ARM_SWITCH
 #define REQUIRE_ARM_SWITCH SAFETY_CHECKS
@@ -59,7 +60,7 @@ static const float    VDIV_RATIO      = 12.0f / 112.0f;
 static const float    V5_RATIO        = 6.8f / 16.8f;   // VIN -> 10k -> A2 -> 6.8k -> GND
 static const uint32_t V5_DIP_MV       = 4500;           // log a "5V DIP" event below this
 static const uint32_t LINK_BAUD       = 921600;
-#define FW_VERSION "stand-2.21"   // shown at boot and by `status`
+#define FW_VERSION "stand-3.4.1-torque"   // shown at boot and by `status`
 
 #define PIN_ARM  A1
 #define PIN_VBAT A3
@@ -148,6 +149,9 @@ static State    state         = ST_OFF;
 static uint16_t thr_us        = THR_FLOOR_US;
 static uint32_t pulses_since  = 0;   // when 1000 µs pulses started (ESC arming)
 static uint32_t last_rx_ms    = 0;
+// Link age check. last_rx_ms can be a few ms NEWER than the loop's `now` (a line read after `now` was
+// taken), so the difference must be signed: unsigned, it wraps to a huge age and a false timeout.
+static bool linkSilent(uint32_t now, uint32_t ms) { return (int32_t)(now - last_rx_ms) > (int32_t)ms; }
 static uint32_t off_at        = 0;   // pending "off" after a run is stopped (0 = none)
 static bool     vanes_on      = false;
 
@@ -184,6 +188,21 @@ static uint8_t  tare_left = 0;
 static long long tare_sum = 0;
 static uint32_t lv_since = 0;
 static const char *reset_cause = "?";
+
+// Torque pipeline is opt-in; legacy stabilizer stays available unchanged.
+static airx::Mode torque_mode = airx::Legacy;
+static airx::Params torque_cfg;
+static airx::Grid torque_grid, torque_staging;
+static bool torque_shadow = true, torque_table_ready = false, torque_staging_on = false;
+static float torque_thrust_N = 0;
+static airx::Result torque_result;
+static float torque_bias[3] = {0,0,0}; // sensor-frame dps, learned motor OFF
+static bool torque_bias_ok = false, torque_bias_lsm = true;
+static uint16_t torque_zero_n = 0;
+static float torque_zero_sum[3] = {0,0,0}, torque_zero_sumsq[3] = {0,0,0};
+static bool torque_zero_on = false;
+static uint32_t torque_service_us = 0, torque_report_ms = 0;
+static void standStopVanes(const char *why);
 
 // ------------------------------------------------------------------ output --
 // Serial1 TX goes straight to the SERCOM5 data register instead of through the
@@ -355,12 +374,14 @@ static void toIdle() {
 }
 
 static void abortRun(const char *why) {
+  standStopVanes(why); // STOP/ESC/link/arm faults must stop the controller as well as the EDF.
   bool was_running = isRunning(state);
   if (state != ST_OFF) toIdle();
   outf("# ABORT %s%s", why, was_running ? "" : " (not running)");
 }
 
 static void goOff() {
+  standStopVanes("off");
   if (isRunning(state)) {                         // stop the motor with 1000 µs first
     toIdle();
     off_at = millis() + 500;
@@ -1240,11 +1261,11 @@ static const float VCAL_REF = 45.0f;            // calibration marks at +-45 deg
 // (struct VaneCal is defined near the top, with the other types: Arduino IDE prototypes)
 // VANE-CAL-BEGIN  (paste the `# VCAL {...}` numbers here and reflash)
 static const VaneCal VANE_CAL_DEFAULT[4] = {
-  {1629, 1119, 2139}, {1339, 829, 1849}, {1479, 1989, 969}, {1469, 1979, 959},
+  {1320, 1800, 900}, {1409, 1900, 900}, {1589, 2069, 1100}, {1699, 2200, 1200},
 };
 // VANE-CAL-END
 // VANE-PORT-BEGIN  output channel per vane: 0 = D4, 1 = D5, 2 = D2, 3 = D3
-static const uint8_t VANE_PORT_DEFAULT[4] = {1, 3, 2, 0};
+static const uint8_t VANE_PORT_DEFAULT[4] = {3, 0, 2, 1};
 // VANE-PORT-END
 static const char *const PORT_PIN[4] = {"D4", "D5", "D2", "D3"};
 static uint8_t vport[4] = {VANE_PORT_DEFAULT[0], VANE_PORT_DEFAULT[1], VANE_PORT_DEFAULT[2], VANE_PORT_DEFAULT[3]};
@@ -1680,6 +1701,128 @@ static bool stabLsmGyro(float g[3]) {              // LSM6DSOX gyro, sensor fram
 static void toBody(const float v[3], float o[3]) {
   for (int k = 0; k < 3; k++) o[k] = sM[k][0] * v[0] + sM[k][1] * v[1] + sM[k][2] * v[2];
 }
+
+// ---- SI torque controller adapter: shared math, existing drivers/calibration ----
+static bool finiteNumber(const char *s, float &v) {
+  if (!s || !*s) return false;
+  char *end; v = strtof(s, &end);
+  return end != s && !*end && isfinite(v);
+}
+static bool indexNumber(const char *s, int lo, int hi, int &v) {
+  float f; if (!finiteNumber(s, f) || floorf(f) != f || f < lo || f > hi) return false;
+  v = (int)f; return true;
+}
+static bool torqueCalibrationOk() {
+  uint8_t mask = 0;
+  for (int i = 0; i < 4; i++) {
+    const int p = (int)vcal[i].p - vcal[i].z, m = (int)vcal[i].z - vcal[i].m;
+    if (!p || !m || (long)p * m <= 0 || vport[i] > 3 || (mask & (1 << vport[i]))) return false;
+    mask |= 1 << vport[i];
+  }
+  return mask == 15;
+}
+static void torqueStatus() {
+  outf("# TCFG %d %d %d %d %d %d", (int)torque_mode, torque_shadow ? 1 : 0,
+       torque_table_ready ? 1 : 0, torque_bias_ok ? 1 : 0, torque_zero_on ? 1 : 0, stab_on ? 1 : 0);
+  size_t n; const airx::Key *keys = airx::keys(n);
+  for (size_t i = 0; i < n; i++)
+    outf("# TPAR %s %ld", keys[i].name, lroundf((torque_cfg.*(keys[i].member)) * 1000000));
+  out("# TCFG-END");
+}
+static void torqueTrip(const char *why) {
+  abortRun(why); // standStopVanes() is called by abortRun(), including immediate neutral writes.
+}
+static void torqueService(uint32_t now) {
+  const uint32_t tick = micros();
+  if (tick - torque_service_us < 10000) return;
+  float dt = (tick - torque_service_us) * 1.e-6f; torque_service_us = tick;
+  if (dt > .05f) dt = .05f;
+  const float target = airx::thrustTarget(thr_us, zprm.tmax, zVfac(), zprm.tgam);
+  torque_thrust_N = airx::updateThrust(torque_thrust_N, target, dt, torque_cfg.motorTau);
+  if (torque_mode != airx::Legacy && stab_on && !torque_shadow && linkSilent(now, 1000)) {
+    torqueTrip("torque controller link timeout"); return;
+  }
+  if (!torque_zero_on) return;
+  if (isRunning(state) || stab_on || thr_us != THR_FLOOR_US) {
+    torque_zero_on = false; out("# ERR gyro zero cancelled: motor/controller must stay off"); return;
+  }
+  float g[3], up[3];
+  const bool ok = torque_bias_lsm ? stabLsmGyro(g) : stabRead(up, g);
+  if (!ok) { torque_zero_on = false; out("# ERR gyro zero read failed"); return; }
+  for (int i = 0; i < 3; i++) {
+    if (!isfinite(g[i]) || fabsf(g[i]) > 5) {
+      torque_zero_on = false; out("# ERR gyro zero: keep rig still, fan OFF"); return;
+    }
+    torque_zero_sum[i] += g[i]; torque_zero_sumsq[i] += g[i] * g[i];
+  }
+  if (++torque_zero_n < 200) return; // two seconds, nonblocking; STOP remains available
+  for (int i = 0; i < 3; i++) {
+    const float mean = torque_zero_sum[i] / torque_zero_n;
+    const float variance = fmaxf(0, torque_zero_sumsq[i] / torque_zero_n - mean * mean);
+    if (variance > 6.25f) { torque_zero_on = false; out("# ERR gyro zero: excessive motion/noise"); return; }
+  }
+  for (int i = 0; i < 3; i++) torque_bias[i] = torque_zero_sum[i] / torque_zero_n;
+  torque_bias_ok = true; torque_zero_on = false;
+  outf("# TZERO %d %ld %ld %ld", torque_bias_lsm ? 1 : 0, lroundf(torque_bias[0]*1000),
+       lroundf(torque_bias[1]*1000), lroundf(torque_bias[2]*1000));
+  out("# gyro zero complete (dps x1000 above)");
+  torqueStatus();
+}
+static void torqueCommand(const char *a1) {
+  if (!a1 || !strcmp(a1, "status")) { torqueStatus(); return; }
+  if (isRunning(state) || stab_on) { out("# ERR stop motor and stabilizer before torque setup"); return; }
+  if (!strcmp(a1, "zero")) {
+    if (thr_us != THR_FLOOR_US) { out("# ERR motor must be off for gyro zero"); return; }
+    torque_bias_lsm = scfg.lsm;
+    if (torque_bias_lsm && !(imu_present & 2)) { out("# ERR LSM6DSOX missing"); return; }
+    torque_zero_n = 0; torque_bias_ok = false; torque_zero_on = true;
+    for (int i = 0; i < 3; i++) torque_zero_sum[i] = torque_zero_sumsq[i] = 0;
+    out("# gyro zero started: keep still, fan OFF for 2 seconds"); return;
+  }
+  if (torque_zero_on) { out("# ERR wait for gyro zero or send stop"); return; }
+  if (!strcmp(a1, "legacy")) { torque_mode = airx::Legacy; torque_shadow = true; }
+  else if (!strcmp(a1, "physics")) { torque_mode = airx::Physics; torque_shadow = true; }
+  else if (!strcmp(a1, "lookup")) { torque_mode = airx::Lookup; torque_shadow = true; }
+  else if (!strcmp(a1, "preview")) torque_shadow = true;
+  else if (!strcmp(a1, "live")) {
+    if (torque_mode == airx::Legacy) { out("# ERR select torque physics or lookup first"); return; }
+    if (!airx::valid(torque_cfg) || !torqueCalibrationOk()) { out("# ERR invalid torque/servo calibration"); return; }
+    if (!torque_bias_ok || torque_bias_lsm != scfg.lsm) { out("# ERR run torque zero for the selected gyro first"); return; }
+    if (torque_mode == airx::Lookup && !torque_table_ready) { out("# ERR load and commit a complete force table first (example is preview-only)"); return; }
+    if (!(imu_present & 1) || (scfg.lsm && !(imu_present & 2))) { out("# ERR required IMU missing"); return; }
+    torque_shadow = false;
+    if (!cfg.hb_ms || cfg.hb_ms > 1000) cfg.hb_ms = 1000;
+    out("# torque live selected: outputs only after stab on; independent 1 s deadman active");
+  } else { out("# ERR torque legacy|physics|lookup|preview|live|zero|status"); return; }
+  torqueStatus();
+}
+static void torqueTableCommand(const char *a1, const char *a2) {
+  if (isRunning(state) || stab_on || torque_zero_on) { out("# ERR stop motor/controller before table upload"); return; }
+  if (a1 && !strcmp(a1, "start")) {
+    torque_staging.reset(); torque_staging_on = true; out("# TLUT START"); return;
+  }
+  if (a1 && !strcmp(a1, "cancel")) { torque_staging_on = false; out("# TLUT CANCEL"); return; }
+  if (!torque_staging_on) { out("# ERR tlut start first"); return; }
+  if (a1 && !strcmp(a1, "commit")) {
+    if (!torque_staging.valid()) { out("# ERR table incomplete, nonmonotonic, or nonzero force at neutral"); return; }
+    torque_grid = torque_staging; torque_table_ready = true; torque_staging_on = false;
+    out("# TLUT COMMIT"); torqueStatus(); return;
+  }
+  int i, j, k; float f;
+  if (a1 && (!strcmp(a1,"t") || !strcmp(a1,"a"))) {
+    const bool angle = !strcmp(a1,"a");
+    if (!indexNumber(a2,0,angle?6:2,i) || !finiteNumber(strtok(nullptr," \t"),f)
+        || (angle ? fabsf(f)>22 : f<=0 || f>100)) { out("# ERR tlut a 0..6 deg | tlut t 0..2 newtons"); return; }
+    if (angle) torque_staging.angles[i] = f*booster::kDegToRad;
+    else torque_staging.thrust[i] = f;
+  } else if (a1 && !strcmp(a1,"f")) {
+    if (!indexNumber(a2,1,4,i) || !indexNumber(strtok(nullptr," \t"),0,2,j)
+        || !indexNumber(strtok(nullptr," \t"),0,6,k) || !finiteNumber(strtok(nullptr," \t"),f)
+        || fabsf(f)>20) { out("# ERR tlut f vane(1..4) thrustRow(0..2) angleCol(0..6) force_N"); return; }
+    torque_staging.forces[i-1][j*7+k] = f;
+  } else { out("# ERR tlut start|a|t|f|commit|cancel"); return; }
+  out("# TLUT POINT");
+}
 // ---- bank test (`stab test`): scripted lean / roll targets while the stabilizer flies ----
 // Lean = where the nose points, in body x/y (seen from above, V1 = +x, V2 = +y); A = `stamp` (5 deg).
 //   0-2 s upright | 2-4 lean +x (V1) | 4-6 up | 6-8 +y (V2) | 8-10 up | 10-12 -x (V3) | 12-14 up
@@ -1707,6 +1850,7 @@ static bool stTarget(float t, float *lx, float *ly, float *r) {
 static void stTick(float dt, uint32_t now) {
   float lx = 0, ly = 0, r = 0;
   if (st_on && !stTarget((now - st_t0) / 1000.0f, &lx, &ly, &r)) { st_on = false; out("# STAB test done"); }
+  if (torque_mode != airx::Legacy) r = 0; // new z controller damps spin; no heading target
   auto mv = [](float &v, float tgt, float step) { float e = tgt - v; v += e > step ? step : e < -step ? -step : e; };
   mv(sp_lx, lx, 20 * dt); mv(sp_ly, ly, 20 * dt); mv(sp_r, r, 30 * dt);
 }
@@ -1730,16 +1874,33 @@ static void stabTick(uint32_t now) {
   uint32_t t = micros();
   if (t - s_last_us < 10000) return;             // 100 Hz = the BNO055 fusion rate
   float dt = (t - s_last_us) * 1e-6f;
+  if (dt > 0.05f && torque_mode != airx::Legacy && !torque_shadow) {
+    torqueTrip("torque control deadline >50 ms"); return;
+  }
   if (dt > 0.05f) dt = 0.05f;
   s_last_us = t;
   float upS[3], gS[3], u[3], w[3];
   if (!stabRead(upS, gS)) {
+    if (torque_mode != airx::Legacy) {
+      if (!torque_shadow) torqueTrip("torque BNO055 read failed");
+      else { stabOff("preview BNO055 read failed"); vanesNeutral(nullptr); }
+      return;
+    }
     if (++s_fail >= 5) { stabOff("BNO055 read failed 5 times"); vanesNeutral(nullptr); }
     return;
   }
   s_fail = 0;
   float gL[3];
-  if (scfg.lsm && stabLsmGyro(gL)) for (int i = 0; i < 3; i++) gS[i] = gL[i];   // fresher rates
+  if (scfg.lsm) {
+    if (stabLsmGyro(gL)) for (int i = 0; i < 3; i++) gS[i] = gL[i];
+    else if (torque_mode != airx::Legacy) {
+      if (!torque_shadow) torqueTrip("torque LSM6DSOX read failed (no delayed fallback)");
+      else { stabOff("preview LSM6DSOX read failed"); vanesNeutral(nullptr); }
+      return;
+    }
+  }
+  if (torque_mode != airx::Legacy && torque_bias_ok && torque_bias_lsm == scfg.lsm)
+    for (int i = 0; i < 3; i++) gS[i] -= torque_bias[i];
   toBody(upS, u); toBody(gS, w);
   float a = dt / (dt + 1.0f / (2 * (float)M_PI * scfg.glpf));
   for (int i = 0; i < 3; i++) s_w[i] += a * (w[i] - s_w[i]);
@@ -1764,7 +1925,32 @@ static void stabTick(uint32_t now) {
   stTick(dt, now);
   // errors against the targets: leaning the nose to +x is +ty, to +y is -tx
   const float ex = s_tx + sp_ly, ey = s_ty - sp_lx, er = s_roll - sp_r;
-  if (tilted) { s_ix = s_iy = s_ir = 0; }
+  if (torque_mode != airx::Legacy) {
+    if (tilted && !torque_shadow) { torqueTrip("torque tilt limit"); return; }
+    const float thrust = torque_shadow ? torque_cfg.previewThrust : torque_thrust_N;
+    torque_result = airx::compute(torque_cfg, torque_mode, torque_grid, ex, ey, s_w, thrust, v_lim);
+    if (!torque_result.valid) {
+      if (!torque_shadow) torqueTrip("torque model invalid/outside thrust calibration");
+      else { stabOff("preview model invalid"); vanesNeutral(nullptr); }
+      return;
+    }
+    for (int i = 0; i < 4; i++)
+      vane_cmd[i] = torque_shadow || tilted ? 0 : torque_result.mechanical_deg[i];
+    const float *d = torque_result.mechanical_deg;
+    // Equivalent legacy angle-mixer coordinates for the existing A telemetry/arrow.
+    s_out[0] = (d[1]-d[3])*.5f; s_out[1] = (d[2]-d[0])*.5f;
+    s_out[2] = (d[0]+d[1]+d[2]+d[3])*.25f;
+    s_gs = torque_result.lowThrust ? 0 : torque_result.allocation.allocationScale;
+    if (now - torque_report_ms >= 40) {
+      torque_report_ms = now;
+      const booster::Output &o = torque_result.allocation;
+      outf("B,%lu,%d,%d,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld", (unsigned long)now,
+           (int)torque_mode, torque_shadow ? 1 : 0, lroundf(thrust*1000),
+           lroundf(o.requestedTorque.x*1000000), lroundf(o.requestedTorque.y*1000000), lroundf(o.requestedTorque.z*1000000),
+           lroundf(o.allocatedForce_N[0]*1000), lroundf(o.allocatedForce_N[1]*1000), lroundf(o.allocatedForce_N[2]*1000), lroundf(o.allocatedForce_N[3]*1000),
+           lroundf(d[0]*1000), lroundf(d[1]*1000), lroundf(d[2]*1000), lroundf(d[3]*1000), lroundf(s_gs*1000));
+    }
+  } else if (tilted) { s_ix = s_iy = s_ir = 0; }
   else {
     float G = scfg.sign * s_gs, Gr = scfg.rsign * s_gs;
     fx =  G * (scfg.kp * ey + scfg.kd * s_w[1]) + s_ix;
@@ -1779,7 +1965,7 @@ static void stabTick(uint32_t now) {
     }
     fx += tv_x; fy += tv_y; r += tv_r;           // thrust point = trim on top
   }
-  vaneMix(fx, fy, r, s_out);
+  if (torque_mode == airx::Legacy) vaneMix(fx, fy, r, s_out);
   if (now - s_last_out >= 40) {
     s_last_out = now;
     char line[140];
@@ -1792,6 +1978,10 @@ static void stabTick(uint32_t now) {
   }
 }
 static void stabStatus() {
+  if (torque_mode != airx::Legacy) {
+    outf("# torque %s %s: SI PD x/y + z spin damping; old s* gains/trim do not apply",
+         torque_mode == airx::Physics ? "physics" : "lookup", torque_shadow ? "PREVIEW (neutral outputs)" : "LIVE");
+  }
   outf("# STAB %s, body z = sensor %cy, deck yaw %ld deg, level trim %ld/10 %ld/10 deg", stab_on ? "ON" : "off",
        s_up > 0 ? '+' : '-', lroundf(scfg.yaw), lroundf(s_tx0 * 10), lroundf(s_ty0 * 10));
   outf("# STAB tilt kp %ld/100 kd %ld/100 ki %ld/100, roll kp %ld/100 kd %ld/100 ki %ld/100", lroundf(scfg.kp * 100),
@@ -1814,6 +2004,12 @@ static void stabCommand(const char *a1) {
     return;
   }
   if (!strcmp(a1, "on") || !strcmp(a1, "level")) {
+    if (torque_zero_on) { out("# ERR wait for gyro zero or send stop"); return; }
+    if (torque_mode != airx::Legacy && !torque_shadow &&
+        (!torque_bias_ok || torque_bias_lsm != scfg.lsm || !torqueCalibrationOk() || !airx::valid(torque_cfg)
+         || (torque_mode == airx::Lookup && !torque_table_ready))) {
+      out("# ERR torque live prerequisites changed: stop, torque zero, check calibration/model"); return;
+    }
     if (!(imu_present & 1)) { out("# ERR stabilizer needs the BNO055"); return; }
     if (vc_step) { out("# ERR calibrating vanes: vcal cancel first"); return; }
     float upS[3], gS[3], u[3];
@@ -2463,6 +2659,16 @@ static void latCommand(char *a1) {
   out(b);
 }
 
+static void standStopVanes(const char *why) {
+  torque_zero_on = false;
+  vcalCancel(why); stabOff(why); lat_on = false; vanesNeutral(why);
+  for (int i = 0; i < 4; i++) vane_raw[i] = 0, vane_cmd[i] = 0, vane_pos[i] = 0;
+  if (vanes_on) vanesWrite(); // no slew delay on STOP
+  if (torque_mode != airx::Legacy)
+    outf("# TCFG %d %d %d %d 0 0", (int)torque_mode, torque_shadow ? 1 : 0,
+         torque_table_ready ? 1 : 0, torque_bias_ok ? 1 : 0);
+}
+
 // ------------------------------------------------------- fault switches --
 static uint32_t fault_hb_saved = 1000, fault_lv_saved = 19800;
 static void faultList() {
@@ -2503,7 +2709,7 @@ static bool parsePct(const char *s, uint16_t *us) {
   if (!s) return false;
   char *end;
   float p = strtof(s, &end);
-  if (end == s) return false;
+  if (end == s || *end || !isfinite(p)) return false;
   long v = lroundf(p * 200.0f);              // % of a 20 ms frame -> µs
   if (v < THR_FLOOR_US || v > THR_CEIL_US) return false;
   *us = (uint16_t)v;
@@ -2525,6 +2731,7 @@ static void printCfg() {
 }
 
 static void printStatus() {
+  torqueStatus();
   char a[12], b[12];
   outf("# state %s thr %u us (%s %% @50Hz, duty %s %%)", STATE_NAME[state], thr_us,
        fx2(a, pct50_x100(thr_us)), fx2(b, duty_x100(thr_us)));
@@ -2544,6 +2751,9 @@ static void printStatus() {
 }
 
 static void printHelp() {
+  out("# torque legacy|physics|lookup|preview|live|zero|status");
+  out("# cfg t... SI torque gains/model (torque status lists all keys; controller OFF)");
+  out("# tlut start|a idx deg|t idx N|f vane row col N|commit|cancel");
   out("# on            start 1000 us pulses (ESC arms)");
   out("# sweep         run staircase start..end");
   out("# profile       run the drop-and-catch curve x scale");
@@ -2593,6 +2803,14 @@ static void cmdCfg(char *k, char *v) {
   if (!k) { printCfg(); return; }
   if (isRunning(state)) { out("# ERR stop first"); return; }
   if (!v) { out("# ERR cfg <key> <value>"); return; }
+  float checkedValue;
+  if (!finiteNumber(v, checkedValue)) { out("# ERR cfg requires a finite numeric value"); return; }
+  if (torque_mode != airx::Legacy && stab_on) { out("# ERR stop stabilizer before changing torque-mode settings"); return; }
+  if (airx::isKey(k)) {
+    if (stab_on || torque_zero_on) { out("# ERR stop stabilizer/gyro zero before torque settings"); return; }
+    if (!airx::set(torque_cfg, k, checkedValue)) { out("# ERR torque parameter out of range/inconsistent"); return; }
+    outf("# TPAR %s %ld", k, lroundf(checkedValue*1000000)); return;
+  }
   uint16_t us;
   long n = strtol(v, nullptr, 10);
   if (!strcmp(k, "start")) {
@@ -2783,6 +3001,8 @@ static void handleLine(char *line) {
   if (!strcmp(cmd, "status")) { printStatus(); return; }
   if (!strcmp(cmd, "help") || !strcmp(cmd, "?")) { printHelp(); return; }
   if (!strcmp(cmd, "cfg"))    { cmdCfg(arg1, arg2); return; }
+  if (!strcmp(cmd, "torque")) { torqueCommand(arg1); return; }
+  if (!strcmp(cmd, "tlut")) { torqueTableCommand(arg1, arg2); return; }
   if (!strcmp(cmd, "sweep"))  { startSweep(); return; }
   if (!strcmp(cmd, "profile")) { startProfile(); return; }
   if (!strcmp(cmd, "zhold")) { zStart(); return; }
@@ -2865,6 +3085,9 @@ static void handleLine(char *line) {
   if (!strcmp(cmd, "i2c") || !strcmp(cmd, "scan")) { i2cScan("now"); return; }
   if (!strcmp(cmd, "vane") || !strcmp(cmd, "servo") || !strcmp(cmd, "vaneall") || !strcmp(cmd, "vanetest") || !strcmp(cmd, "jog") ||
       !strcmp(cmd, "tv") || !strcmp(cmd, "vport") || !strcmp(cmd, "vwiggle")) {
+    if (!strcmp(cmd, "tv") && torque_mode != airx::Legacy) {
+      out("# ERR tv trim is legacy-only; torque mode uses SI forces and no manual trim"); return;
+    }
     vaneCommand(cmd, arg1, arg2);
     return;
   }
@@ -2960,6 +3183,7 @@ static void emitTelemetry(uint32_t now) {
 
 // ------------------------------------------------------------------- main --
 void setup() {
+  airx::demo(torque_grid); // explicitly preview-only until a full table is uploaded/committed
   // A5 first: GPIO output low (the 10k pull-down has held it low through reset).
   PORT->Group[ESC_GRP].OUTCLR.reg = 1u << ESC_PIN;
   PORT->Group[ESC_GRP].DIRSET.reg = 1u << ESC_PIN;
@@ -3015,7 +3239,7 @@ void loop() {
   updateV5(now);
 
   if (isRunning(state)) {
-    if (cfg.hb_ms && now - last_rx_ms > cfg.hb_ms) {
+    if (cfg.hb_ms && linkSilent(now, cfg.hb_ms)) {
       abortRun("link timeout (no hb)");
     }
 #if REQUIRE_ARM_SWITCH
@@ -3047,6 +3271,7 @@ void loop() {
   if (state == ST_ZHOLD) zTick(now);
   if (state == ST_THOLD) thTick(now);
   latTick(now);
+  torqueService(now);
   stabTick(now);                         // before vaneTick: it sets the vane commands
   vaneTick(now);
   imuPoll(now);

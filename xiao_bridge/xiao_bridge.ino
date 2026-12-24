@@ -94,7 +94,7 @@
 #define WEB_TIMEOUT_MS  800           // no browser poll for this long = panel gone
 #define SSE_PORT        81            // live stream of every MKR line, for /plot
 #define SSE_MAX         2             // stream clients at once
-#define STOP_ON_LINK_LOSS 0           // 1 = send STOP to the MKR when the panel/TCP client goes away
+#define STOP_ON_LINK_LOSS 1           // 1 = send STOP to the MKR when the panel/TCP client goes away
 
 // ROLE_AIR / ROLE_GROUND
 #define ESPNOW_CHANNEL  1
@@ -444,6 +444,30 @@ input[type=number]{width:90px}input[type=range]{flex:1;min-width:160px;padding:0
  <b>Moved</b> vs commanded checks the calibration. The vane speed limit is bypassed. 0x29 is also the ToF sensors' start-up address: they stay off while the fin IMU is fitted
  (and unplug the ToF without an XSHUT wire). Faster servo frames: vanehz 330 (rate selector in the vanes card).</p>
 </section>
+
+<!-- TORQUE-PANEL-BEGIN -->
+<section class="card" id="torque_panel">
+ <h2>Torque controller · physics / lookup</h2>
+ <p class="note">x/y angle PD and z spin damping, in SI units. Uses your existing mount transform, calibrated servo centers and port map. Motor control remains in the main panel. Apply settings only with the motor stopped.</p>
+ <div class="row"><label>Conversion <select id="tc_method"><option value="physics">Physics</option><option value="lookup">Lookup</option></select></label>
+ <button id="tc_read">Read settings</button><button id="tc_apply">Apply values</button><button id="tc_zero">Zero gyro (fan OFF)</button></div>
+ <div class="row"><button id="tc_preview">Preview corrections (neutral outputs)</button><button id="tc_live">Enable stand output</button><button id="tc_off">Stabilizer off</button><button id="tc_legacy">Use legacy</button></div>
+ <p class="note" id="tc_state">Read settings to connect. New modes start in preview. Example force tables cannot drive live output until a complete table is supplied.</p>
+ <div class="sgains" id="tc_fields"></div>
+ <div class="row"><label>ωn rad/s <input id="tc_wn" type="number" value="3" step="0.1" min="0.2" max="10" style="width:65px"></label>
+ <label>ζ <input id="tc_zeta" type="number" value="1" step="0.05" min="0.1" max="3" style="width:65px"></label>
+ <label>Ix kg·m² <input id="tc_ix" type="number" value="0.0247" step="0.0001" style="width:90px"></label>
+ <label>Iy <input id="tc_iy" type="number" value="0.0247" step="0.0001" style="width:90px"></label><button id="tc_calc">Calculate starting x/y gains</button></div>
+ <div class="row"><button id="tc_save">Export tuning JSON</button><label>Import tuning <input id="tc_file" type="file" accept=".json"></label></div>
+ <p class="note" id="tc_values">Torque/force telemetry appears while the new controller is on. /plot lists torque/* signals.</p>
+ <table style="width:100%;font-variant-numeric:tabular-nums"><thead><tr><th>Vane</th><th>Requested force N</th><th>Target vane °</th><th>PWM command μs</th></tr></thead><tbody id="tc_vanes"></tbody></table>
+ <details><summary>Measured force table (optional; lookup live mode)</summary>
+  <p class="note">Paste one grid shared by all vanes, or four grids. Each must have exactly 7 angles (including zero) × 3 positive thrust levels. Keys: angle_deg, thrust_N, force_N (three rows). Angles are force-positive: with tforce=−1, negate mechanical vane angles. Use signed tangential vehicle forces and only the pre-stall branch. The factory table is synthetic and preview-only.</p>
+  <textarea id="tc_table" rows="7" style="width:100%;font-family:monospace" placeholder='{"angle_deg":[-15,-10,-5,0,5,10,15],"thrust_N":[...],"force_N":[[...],[...],[...]]}'></textarea>
+  <button id="tc_upload">Upload complete force table</button>
+ </details>
+</section>
+<!-- TORQUE-PANEL-END -->
 
 <section class="card">
  <h2>Stabilizer (gyro → vanes)</h2>
@@ -1257,7 +1281,7 @@ function drawStab() {
   setInterval(drawStab, 50);
 }
 
-function stop() { send('stop'); }
+function stop() { cancelTorqueSequence(); send('stop'); }
 
 // ---- full log: every line the page receives (stream; status poll only while the stream is down) ----
 const LOG_MAX = 250000;
@@ -1265,6 +1289,7 @@ const LOG = [];                           // [pc time ms, line]
 let logSseMs = 0, logT0 = Date.now(), lastPollT = '';
 function rec(line, src) {
   if (!line) return;
+  torqueEvent(line);
   const now = Date.now();
   if (src === 'sse') logSseMs = now;
   else {
@@ -1298,12 +1323,15 @@ const COLS = ['pc_time', 't_s', 'type', 'mkr_ms', 'state', 'step', 'nsteps', 'th
   'tof1_mm', 'tof1_status', 'tof2_mm', 'tof2_status', 'tof_height_mm', 'tof_tilt_deg', 'tof_height_filt_mm', 'tof_speed_mm_s',
   'tof1_zero_mm', 'tof2_zero_mm', 'th_phase', 'th_target_mm', 'th_height_mm', 'th_speed_mm_s', 'th_throttle_us', 'th_hover_us',
   'th_p_us', 'th_i_us', 'th_d_us', 'fin_vane', 'fin_cmd_deg', 'fin_rate_dps', 'fin_angle_deg',
+  'torque_mode','torque_preview','torque_thrust_N','torque_x_Nm','torque_y_Nm','torque_z_Nm','torque_f1_N','torque_f2_N','torque_f3_N','torque_f4_N','torque_v1_deg','torque_v2_deg','torque_v3_deg','torque_v4_deg','torque_scale',
   'imu_present', ...I_COLS.map(c => c[0]), 'text'];
 const CI = Object.fromEntries(COLS.map((c, i) => [c, i]));
 const r3 = v => Number.isFinite(v) ? +v.toFixed(4) : '';
 function decode(line) {                   // -> {column: value}
   const p = line.split(','), o = {}, n = x => +x;
   switch (line[1] === ',' ? line[0] : '') {
+    case 'B': Object.assign(o,{type:'B',mkr_ms:p[1],torque_mode:p[2],torque_preview:p[3],torque_thrust_N:r3(p[4]/1000),torque_x_Nm:r3(p[5]/1e6),torque_y_Nm:r3(p[6]/1e6),torque_z_Nm:r3(p[7]/1e6),torque_scale:r3(p[16]/1000)});
+              for(let i=0;i<4;i++){o['torque_f'+(i+1)+'_N']=r3(p[8+i]/1000);o['torque_v'+(i+1)+'_deg']=r3(p[12+i]/1000);}break;
     case 'T': Object.assign(o, {type: 'T', mkr_ms: p[1], state: p[2], step: p[3], nsteps: p[4], throttle_us: p[5], duty_pct: p[6],
                 pack_V: r3(p[7] / 1000), arm_sw: p[8]});
               if (p.length >= 11) { o.mkr_5v_V = r3(p[9] / 1000); o.mkr_5v_min_V = r3(p[10] / 1000); } break;
@@ -1361,6 +1389,81 @@ $('csv').onclick = () => {
 };
 $('rawlog').onclick = () => dl('stand_raw', LOG.map(([ms, l]) => new Date(ms).toISOString() + ' ' + l).join('\n') + '\n', 'text/plain');
 $('clrlog').onclick = () => { LOG.length = 0; };
+
+// TORQUE-SCRIPT-BEGIN
+const tcDefs=[
+ ['tkpx','Kp x · N·m/rad',.2223,0,2,.001],['tkdx','Kd x · N·m·s/rad',.1482,0,1,.001],
+ ['tkpy','Kp y',.2223,0,2,.001],['tkdy','Kd y',.1482,0,1,.001],['tkdz','Kd z · spin only',.005,0,.1,.0001],
+ ['tlever','CG→vane L · m',.170,.02,.5,.001],['trad','Radial lever a · m',.0215,.003,.06,.0005],
+ ['trho','Density · kg/m³',1.225,.5,2,.005],['tarea','Vane area · m²',.00105,.0001,.01,.00001],
+ ['tslope','Lift slope · /rad',2.46,.1,8,.01],['teta','Flow factor',.9,.05,1,.01],
+ ['tvref','Reference speed · m/s',47.5,5,150,.5],['ttref','Reference thrust · N',14.2,1,60,.1],
+ ['ttmin','Model min thrust · N',.5,.1,20,.1],['ttmax','Model max thrust · N',60,1,100,.1],
+ ['tlimit','Output limit · °',10,1,20,.5],['tlinear','Linear-model range · °',15,1,22,.5],
+ ['ttau','Fan lag · s',.12,.01,1,.01],['tpreview','Preview thrust · N',14.2,1,60,.1],
+ ['tforce','Mechanical/force sign',-1,-1,1,2]];
+let tcEpoch=0,tcBusy=false,tcWaiters=[],tcLast=null;
+function cancelTorqueSequence(){tcEpoch++;for(const w of tcWaiters){clearTimeout(w.timer);w.reject(Error('Cancelled'));}tcWaiters=[];}
+function tcNote(s){$('tc_state').textContent=s;}
+function torqueEvent(line){
+ if(line.startsWith('# ERR'))for(const w of [...tcWaiters]){clearTimeout(w.timer);w.reject(Error(line));tcWaiters=tcWaiters.filter(x=>x!==w);}
+ for(const w of [...tcWaiters])if(w.match(line)){clearTimeout(w.timer);w.resolve(line);tcWaiters=tcWaiters.filter(x=>x!==w);}
+ if(line.startsWith('# TPAR ')){const p=line.split(' '),el=$('tc_'+p[2]);if(el)el.value=(+p[3]/1e6).toString();}
+ if(line.startsWith('# TCFG ')){const p=line.split(' ');tcLast={mode:+p[2],preview:+p[3],ready:+p[4],bias:+p[5],zero:+p[6],on:+p[7]};
+  tcNote(`Controller: ${['legacy','physics','lookup'][tcLast.mode]} · ${tcLast.on?'ON':'OFF'} · ${tcLast.preview?'PREVIEW':'LIVE selected'} · gyro ${tcLast.bias?'zeroed':'not zeroed'} · lookup ${tcLast.ready?'loaded':'example only'}${tcLast.zero?' · zeroing…':''}`);
+  if(!tcLast.on)$('tc_values').textContent='Controller OFF. No active torque/vane correction commands.';}
+ if(line.startsWith('B,')){const p=line.split(',');if(p.length<17)return;
+  $('tc_values').textContent=`${+p[3]?'PREVIEW / no vane correction output':'LIVE'} · modeled thrust ${(p[4]/1000).toFixed(2)} N · requested torque [${p.slice(5,8).map(v=>(v/1e6).toFixed(4)).join(', ')}] N·m · allocation ${(p[16]/1000).toFixed(3)}`;
+  $('tc_vanes').innerHTML=[0,1,2,3].map(i=>`<tr><td>V${i+1}</td><td>${(p[8+i]/1000).toFixed(3)}</td><td>${(p[12+i]/1000).toFixed(2)}</td><td>${vstate.us?.[i]??'—'}</td></tr>`).join('');
+ }
+}
+async function tcSend(command,match,timeout=2500){
+ let waiter;const ack=new Promise((resolve,reject)=>{waiter={resolve,reject,match,timer:setTimeout(()=>{tcWaiters=tcWaiters.filter(w=>w!==waiter);reject(Error('MKR did not acknowledge: '+command));},timeout)};tcWaiters.push(waiter);});
+ ack.catch(()=>{});
+ try{const response=await fetch('/api/cmd?c='+encodeURIComponent(command),{cache:'no-store'});if(!response.ok)throw Error('Command HTTP '+response.status);return await ack;}
+ catch(e){clearTimeout(waiter.timer);tcWaiters=tcWaiters.filter(w=>w!==waiter);ack.catch(()=>{});throw e;}
+}
+async function tcJob(job){if(tcBusy){tcNote('Wait for the current operation or press STOP.');return;}tcBusy=true;const epoch=tcEpoch;
+ const step=async(c,m,t)=>{if(epoch!==tcEpoch)throw Error('Cancelled');const v=await tcSend(c,m,t);if(epoch!==tcEpoch)throw Error('Cancelled');return v;};
+ try{await job(step);}catch(e){tcNote(e.message);if(epoch===tcEpoch)send('stab off');}finally{tcBusy=false;}}
+const tcCfg=()=>Object.fromEntries(tcDefs.map(([k])=>[k,+$('tc_'+k).value]));
+function tcValidate(values){for(const[k,,def,lo,hi]of tcDefs){const v=values[k];if(!Number.isFinite(v)||v<lo||v>hi)throw Error(k+' out of range');}
+ if(![-1,1].includes(values.tforce)||values.tlimit>values.tlinear||values.ttmin>=values.ttmax||values.tpreview<values.ttmin||values.tpreview>values.ttmax)throw Error('Inconsistent force sign, angles or thrust interval');}
+function tcStopped(){if(running)throw Error('Stop the motor first.');if(mkrAge<0||mkrAge>1800)throw Error('MKR telemetry is stale.');}
+const tcOff=async step=>step('stab off',l=>/^# STAB (off:|already off)/.test(l));
+async function tcApply(step,values){tcStopped();tcValidate(values);await tcOff(step);
+ for(const[k]of tcDefs)await step('cfg '+k+' '+values[k],l=>{const p=l.split(' ');return p[1]==='TPAR'&&p[2]===k&&Math.abs(+p[3]/1e6-values[k])<.000003;});
+ await step('torque status',l=>l==='# TCFG-END');}
+function tcDownload(name,data){const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+function tcGrids(data){const grids=Array.isArray(data)?data:[data,data,data,data];if(grids.length!==4)throw Error('Need one or four grids.');
+ grids.forEach(g=>{if(!g||g.angle_deg?.length!==7||g.thrust_N?.length!==3||g.force_N?.length!==3)throw Error('Each grid needs 7 angles × 3 thrust levels.');
+ const a=g.angle_deg,t=g.thrust_N,z=a.indexOf(0);if(z<0||a[0]>=0||a[6]<=0)throw Error('Include zero angle and both signs.');
+ if(a.some((v,i)=>!Number.isFinite(v)||Math.abs(v)>22||(i&&v<=a[i-1]))||t.some((v,i)=>!Number.isFinite(v)||v<=0||v>100||(i&&v<=t[i-1])))throw Error('Invalid angle/thrust axes.');
+ if(g.force_N.some(r=>r.length!==7||Math.abs(r[z])>1e-5||r.some((v,i)=>!Number.isFinite(v)||Math.abs(v)>20||(i&&v<=r[i-1]))))throw Error('Force rows must increase monotonically and be zero at neutral.');});
+ for(const g of grids)if(JSON.stringify(g.angle_deg)!==JSON.stringify(grids[0].angle_deg)||JSON.stringify(g.thrust_N)!==JSON.stringify(grids[0].thrust_N))throw Error('All four grids must share angle and thrust axes.');return grids;}
+{
+ $('tc_fields').innerHTML=tcDefs.map(([k,label,v,lo,hi,step])=>`<label>${label}<input id="tc_${k}" type="number" value="${v}" min="${lo}" max="${hi}" step="${step}"></label>`).join('');
+ $('tc_read').onclick=()=>tcJob(async step=>{await step('torque status',l=>l==='# TCFG-END');});
+ $('tc_apply').onclick=()=>{const values=tcCfg();tcJob(step=>tcApply(step,values));};
+ $('tc_zero').onclick=()=>tcJob(async step=>{tcStopped();await tcOff(step);await step('torque zero',l=>l.startsWith('# TZERO '),4500);});
+ $('tc_preview').onclick=()=>{const method=$('tc_method').value;tcJob(async step=>{tcStopped();await tcOff(step);await step('torque '+method,l=>l.startsWith('# TCFG '));await step('torque preview',l=>l.startsWith('# TCFG '));await step('stab on',l=>l.startsWith('# STAB ON'));});};
+ $('tc_live').onclick=()=>{const method=$('tc_method').value;tcJob(async step=>{tcStopped();await tcOff(step);await step('torque '+method,l=>l.startsWith('# TCFG '));await step('torque live',l=>l.startsWith('# TCFG ')&&l.split(' ')[3]==='0');await step('stab on',l=>l.startsWith('# STAB ON'));});};
+ $('tc_off').onclick=()=>{cancelTorqueSequence();send('stab off');};
+ $('tc_legacy').onclick=()=>tcJob(async step=>{tcStopped();await tcOff(step);await step('torque legacy',l=>l.startsWith('# TCFG '));});
+ $('tc_calc').onclick=()=>{const w=+$('tc_wn').value,z=+$('tc_zeta').value,ix=+$('tc_ix').value,iy=+$('tc_iy').value;
+  if(![w,z,ix,iy].every(v=>Number.isFinite(v)&&v>0)){tcNote('Frequency, damping and inertia must be positive.');return;}
+  $('tc_tkpx').value=(ix*w*w).toFixed(6);$('tc_tkdx').value=(2*ix*z*w).toFixed(6);$('tc_tkpy').value=(iy*w*w).toFixed(6);$('tc_tkdy').value=(2*iy*z*w).toFixed(6);tcNote('Starting gains calculated. Apply values while stopped.');};
+ $('tc_save').onclick=()=>{try{const values=tcCfg();tcValidate(values);tcDownload('airx-torque.json',{parameters:values,method:$('tc_method').value});}catch(e){tcNote(e.message);}};
+ $('tc_file').onchange=async()=>{try{const f=$('tc_file').files[0];if(!f)return;const d=JSON.parse(await f.text());tcValidate(d.parameters);if(!['physics','lookup'].includes(d.method))throw Error('Invalid method');for(const[k]of tcDefs)$('tc_'+k).value=d.parameters[k];$('tc_method').value=d.method;tcNote('Imported locally. Apply values to send to MKR.');}catch(e){tcNote(e.message);}};
+ $('tc_upload').onclick=()=>{let grids;try{tcStopped();grids=tcGrids(JSON.parse($('tc_table').value));}catch(e){tcNote(e.message);return;}
+  tcJob(async step=>{await tcOff(step);await step('tlut start',l=>l==='# TLUT START');
+   for(let j=0;j<7;j++)await step('tlut a '+j+' '+grids[0].angle_deg[j],l=>l==='# TLUT POINT');
+   for(let j=0;j<3;j++)await step('tlut t '+j+' '+grids[0].thrust_N[j],l=>l==='# TLUT POINT');
+   for(let i=0;i<4;i++)for(let j=0;j<3;j++)for(let k=0;k<7;k++)await step(`tlut f ${i+1} ${j} ${k} ${grids[i].force_N[j][k]}`,l=>l==='# TLUT POINT');
+   await step('tlut commit',l=>l==='# TLUT COMMIT');tcNote('Complete force table committed in RAM. Re-upload after reset.');});};
+ setTimeout(()=>$('tc_read').click(),2200);
+}
+// TORQUE-SCRIPT-END
 
 $('stop').onclick = stop;
 document.querySelectorAll('button[data-c]').forEach(b => b.onclick = () => send(b.dataset.c));
@@ -1537,7 +1640,12 @@ function notePulse(t, us) {
 function onLine(line) {
   lines++;
   const p = line.split(',');
-  if (p[0] === 'I') {
+  if (p[0] === 'B' && p.length>=17) {
+    const t=mkrTime(+p[1]);add('torque/mode',t,+p[2],'0 legacy 1 physics 2 lookup');add('torque/preview',t,+p[3],'');add('torque/thrust_N',t,p[4]/1000,'N');
+    ['x','y','z'].forEach((a,i)=>add('torque/request_'+a,t,p[5+i]/1e6,'N·m'));
+    for(let i=0;i<4;i++){add('torque/force_V'+(i+1),t,p[8+i]/1000,'N');add('torque/target_V'+(i+1),t,p[12+i]/1000,'°');}
+    add('torque/allocation_scale',t,p[16]/1000,'');
+  } else if (p[0] === 'I') {
     const t = mkrTime(+p[1]);
     queueMicrotask(() => derivePose(t));
     I_FIELDS.forEach((f, i) => {
@@ -2402,7 +2510,7 @@ static void mkrByte(char c) {
       if (mk_line[0] == 'V' && mk_line[1] == ',') {
         strncpy(last_v, mk_line, sizeof(last_v) - 1);       // vanes: latest state for the panel
         last_v[sizeof(last_v) - 1] = 0;
-      } else if ((mk_line[0] == 'I' || mk_line[0] == 'Z' || mk_line[0] == 'A' || mk_line[0] == 'L' || mk_line[0] == 'H' || mk_line[0] == 'Q') && mk_line[1] == ',') {
+      } else if ((mk_line[0] == 'B' || mk_line[0] == 'I' || mk_line[0] == 'Z' || mk_line[0] == 'A' || mk_line[0] == 'L' || mk_line[0] == 'H' || mk_line[0] == 'Q') && mk_line[1] == ',') {
         // IMU and Z-hold lines: stream only (too fast for the panel log)
       } else if (mk_line[0] == 'T' && mk_line[1] == ',') {
         strncpy(last_t, mk_line, sizeof(last_t) - 1);
