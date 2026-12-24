@@ -307,6 +307,88 @@ class Commission:
             print("\n  no run was clean under the limits (shake <= %.2f, ring <= %.2f, wobble <= %.2f)" % (CALM["shake"], CALM["ring"], CALM["hold_sd"]))
         return rows
 
+    def hover(self, seconds, xg, yg):
+        """Hold the stand upright (target 0) with the fan on for `seconds`, on both axes, and report how still it stayed."""
+        a, rig, lk = self.args, self.rig, self.rig.link
+        hold = a.holds[0]
+        self.battery_break()
+        print(f"\n== Hover at 0 deg for {seconds:g} s: Hold {hold:g} %, X gains P {xg[0]:g} D {xg[1]:g}, Y gains P {yg[0]:g} D {yg[1]:g}, filter {a.lpf:g} Hz")
+        if xg != yg:
+            print("  note: the Y gains have not been tuned on this rig" if yg == (1.0, 0.5) else "")
+        rig.stab_off()
+        for k, v in (("tkpx", xg[0]), ("tkdx", xg[1]), ("tkpy", yg[0]), ("tkdy", yg[1])):
+            lk.cmd(f"cfg {k} {v:g}", rf"^# TPAR {k} {round(v * 1e6)}\b")
+        lk.cmd(f"cfg sglpf {a.lpf:g}", rf"gyro \w+ lpf {round(a.lpf)} Hz")
+        lk.cmd("torque physics", r"^# TCFG ")
+        lk.cmd("torque live", r"^# TCFG \d 0 ")
+        lk.cmd("stab on", r"^# STAB ON")
+        lk.cmd("stab level", r"^# STAB level trim", 3.0)
+        lk.cmd("on", r"^# (ON |already ON)", 3.0)
+        rig.sleep(a.arm_wait)
+        idx = lk.mark()
+        lk.send(f"hold {hold:g}")
+        end = time.monotonic() + 4
+        while lk.state not in ("HOLD", "3") and time.monotonic() < end:
+            time.sleep(0.05)
+        if lk.state not in ("HOLD", "3"):
+            rig.safe_stop()
+            raise at.LinkError("Hold did not start")
+        rig.sleep(a.settle)
+        lk.cmd("stab level", r"^# (STAB level trim|ERR)", 3.0)
+        rig.sleep(0.8)
+        lk.clear_telemetry()
+        mark = lk.mark()
+        t_start, aborted = time.monotonic(), ""
+        while time.monotonic() - t_start < (seconds if not rig.sim else 0.3):
+            if not lk.alive:
+                raise at.LinkError("link lost during the hover")
+            with lk.lock:
+                last = lk.a[-1] if lk.a else None
+            lim = min(a.abort_lean, 12.0)                    # a hover that leaves +/-12 deg is a failure; cut the motor
+            if last and (abs(last[3]) > lim or abs(last[1]) > lim):
+                aborted = f"tilt {last[3]:.1f}/{last[1]:.1f} deg passed {lim:g}"
+                break
+            time.sleep(0.05)
+        with lk.lock:
+            rows = list(lk.a)
+            vrows = list(lk.b)
+        rig.safe_stop()
+        ev = lk.events_since(mark)
+        trim = next((t for t in ev if "level trim" in t), "")
+        if any("stand link LOST" in t for t in ev):
+            print("  the radio link dropped during the hover: not judged, run it again")
+            return None
+        if len(rows) < 20:
+            print("  no telemetry came back; nothing to judge")
+            return None
+        import statistics as st
+        out = os.path.join(self.out, "hover_trace.csv")
+        with open(out, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["t_s", "tilt_x_deg", "tilt_y_deg"])
+            t0 = rows[0][0]
+            for r in rows:
+                w.writerow([round(r[0] - t0, 3), r[3], r[1]])
+        print(f"\n  {len(rows)} samples over {rows[-1][0] - rows[0][0]:.1f} s (saved {out})")
+        verdicts = []
+        for name, i in (("X (V2/V4 axis)", 3), ("Y (V1/V3 axis)", 1)):
+            v = [r[i] for r in rows]
+            mean, sd, mx = st.mean(v), st.pstdev(v), max(abs(x) for x in v)
+            outside = sum(abs(x) > 2.0 for x in v) / len(v) * 100
+            ok = mx <= 3.0 and sd <= 0.8
+            verdicts.append(ok)
+            print(f"  {name}: mean {mean:+.2f}  sd {sd:.2f}  peak-to-peak {max(v) - min(v):.1f}  worst {mx:.1f} deg  outside +/-2 deg {outside:.0f} %  -> {'PASS' if ok else 'FAIL'}")
+        if vrows:
+            worst = max(max(abs(b[1]), abs(b[2])) for b in vrows)
+            print(f"  largest vane angle used (V2/V4 pair): {worst:.1f} deg")
+        if trim:
+            print(f"  {trim.lstrip('# ')}  (the offset of the level pose from the IMU's vertical)")
+        if aborted:
+            print(f"  ABORTED: {aborted}")
+        ok = all(verdicts) and not aborted
+        self.gate(f"hover {seconds:g} s at 0 deg", "PASS" if ok else "FAIL", "within 3 deg and sd <= 0.8 on both axes" if ok else (aborted or "see the numbers above"))
+        return ok
+
     def judge(self, row):
         """You watch the stand and decide. The script gives no verdict here, only the numbers."""
         while True:
@@ -451,6 +533,9 @@ def main():
     ap.add_argument("--holds", default="7.25,8,9", help="thrust points, Hold %%, comma separated")
     ap.add_argument("--p-phase-d", type=float, default=0.05, help="guided mode: D while P is being raised (0 = none)")
     ap.add_argument("--start-p", type=float, default=0.0, help="skip edge-search steps below this P")
+    ap.add_argument("--hover", type=float, help="hold upright (0 deg) with the fan on for this many seconds and report how still it stayed")
+    ap.add_argument("--hover-x", help="X gains for the hover, e.g. 'p6.75 d0.585'")
+    ap.add_argument("--hover-y", help="Y gains for the hover (default: the same as X; Y has not been tuned)")
     ap.add_argument("--sweep", help="run these P/D pairs once each and rank them, e.g. 'p8 d0.9, p10 d1.1'")
     ap.add_argument("--guided", action="store_true", help="you judge each run (calm / barely oscillating / wild) and it follows your P-then-D method")
     ap.add_argument("--quick", action="store_true", help="only the first Hold")
@@ -499,6 +584,14 @@ COMMISSIONING   rig: {args.rig}   Hold {', '.join(f'{h:g}' for h in args.holds)}
         return
     try:
         com.preflight()
+        if args.hover:
+            def pair(txt, default):
+                m = re.search(r"p\s*([\d.]+)\s*d\s*([\d.]+)", (txt or "").lower())
+                return (float(m.group(1)), float(m.group(2))) if m else default
+            xg = pair(args.hover_x, (6.75, 0.585))
+            yg = pair(args.hover_y, xg)
+            com.hover(args.hover, xg, yg)
+            return
         if args.sweep:
             pairs = [(float(a), float(b)) for a, b in re.findall(r"p\s*([\d.]+)\s*d\s*([\d.]+)", args.sweep.lower())]
             if not pairs:

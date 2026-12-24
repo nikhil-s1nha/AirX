@@ -90,6 +90,7 @@ AirX tuner      port {cfg['port']}
   6  Commission        the full stand check: pack sensor, thrust, X and Y gains, verify, report (~35 min)
   7  Guided tune       you watch each run and say calm / barely oscillating / wild; it raises P, then D
   8  Sweep             run a list of P/D pairs once each, ranked by how close the hold gets to the target
+  9  Hover test        hold upright (0 deg) with the fan on for N seconds and report how still it stayed
   q  Quit""")
         try:
             choice = input("choose: ").strip().lower()
@@ -145,8 +146,14 @@ AirX tuner      port {cfg['port']}
             lst = ask("P/D pairs", "p8 d0.9, p10 d1.1, p12 d1.3, p14 d1.5, p16 d1.7")
             run(commission, [cfg["port"], "--sweep", lst, "--axes", "x", "--holds", f"{cfg['hold']:g}", "--target", cfg["target"],
                              "--lpf", cfg["lpf"], "--rest", cfg["rest"]] + (["--vanehz", int(cfg["vanehz"])] if cfg["vanehz"] else []))
+        elif choice == "9":
+            secs = ask("seconds to hover", "10")
+            xg = ask("X gains", "p6.75 d0.585")
+            yg = ask("Y gains (Y has not been tuned; same as X by default)", xg)
+            run(commission, [cfg["port"], "--hover", secs, "--hover-x", xg, "--hover-y", yg, "--holds", f"{cfg['hold']:g}",
+                             "--lpf", cfg["lpf"], "--rest", cfg["rest"]] + (["--vanehz", int(cfg["vanehz"])] if cfg["vanehz"] else []))
         else:
-            print("  type 1, 2, 3, 4, 5, 6, 7, 8 or q")
+            print("  type 1-9 or q")
 
 
 if __name__ == "__main__":
