@@ -1,0 +1,13 @@
+# Seven-second stand test
+
+This MKR update works with the existing AirX radio panel. On a Mac, unzip the package and open **Install on Mac.command** with the MKR on USB and ESC motor power disconnected. The installer uses Arduino CLI (also bundled with Arduino IDE) and the installed Arduino SAMD board package. The full sketch is included for an IDE upload.
+
+On the restrained 6S stand, use the usual live controller setup and a verified steady Hold. Leave the stand hands-off and send **leancheck** (or **leancheck 10**, any 1–30°, default 2°; add **v1**–**v4** to choose the direction, e.g. **leancheck 10 v2**) in the panel’s raw command box. V1/V3 use the Y gains and V2/V4 the X gains. It keeps current gains, records the initial lean, requests that lean toward the chosen vane for two seconds, returns the target to upright for four seconds, and stops the motor. STOP works throughout. It does not start the fan.
+
+The panel log shows the active body-Y gains, start angle, peak lean, how far it crossed upright on return, the mean absolute upright error over the last second, and the percentage of samples limited. Compare runs at the same Hold setting. Look for a peak near 2° and a small return error. If the reported start angle is already near or beyond the target, the peak alone is uninformative. Use **Download log (CSV, all data)** for the traces.
+
+The command requires the live stabilizer and heartbeat. There is no pack-voltage check; use a LiPo cell alarm. Hold and leancheck share the selected arming profile. The standard profile requires A1. The extkill profile is for a restrained stand with an independent physical ESC power cutoff. A1 telemetry still reports the raw input in that profile. The thrust model assumes 22.4 V and ignores the pack reading unless `cfg vsense 1` is sent. The software timing and summary calculations were tested on the host and the MKR Zero sketch was compiled. Physical response and stop timing still require stand verification.
+
+## Automatic tuning
+
+`python3 host/auto_tune.py [--direction v2]` (Wi-Fi joined, standard library only) pushes P until the lean target is reached and then tunes D to settle it (`--method grid` runs a small grid instead), for the gains of the chosen axis and the gyro filter (`sglpf`), scores each run from the stand's own A/B telemetry, and prints the best setting plus the `cfg` lines to apply it. It runs the baseline twice to measure run-to-run noise, stops a sweep when a run rings or chatters, and re-runs the winner. You must type GO and keep a hand on the motor power kill. `--sim` tests the tool against a built-in model with no hardware, and `--analyze all_*.csv` scores runs in a panel CSV export. The simulator checks the tool's logic only; it has not been run on the stand.

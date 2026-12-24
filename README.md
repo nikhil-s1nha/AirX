@@ -750,7 +750,6 @@ including the history the XIAO replays to a new page. The full CSV / raw log sti
 | `thold` | "THOLD above the ceiling" | message (it is still pulled down) |
 | `tof` | ToF wiring notes at start-up / `tof init` | message |
 | `link` | heartbeat abort: stops the motor if the panel / Wi-Fi is quiet for 1 s (`cfg hb`) | **abort** |
-| `lv` | low-pack refusal / abort (`cfg lv`): needs a working pack reading | **abort** |
 
 `fault` lists them; `fault off all` / `fault on all` switch the messages only; link and lv change only when named (the
 panel asks before switching them on). On this build `link` is on by default and `lv` is off.

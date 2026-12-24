@@ -6,7 +6,7 @@ import argparse
 root=Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser();p.add_argument('--check',action='store_true');args=p.parse_args()
 pairs=[(root/'mkr_stand/src/main.cpp',root/'mkr_stand_arduino/mkr_stand_arduino.ino')]
-for name in ['BoosterControl.h','TorqueStand.h']:
+for name in ['BoosterControl.h','TorqueStand.h','StandLeanCheck.h']:
     for folder in ['mkr_stand/src','mkr_stand_arduino']:
         pairs.append((root/'common'/name,root/folder/name))
 bad=[]

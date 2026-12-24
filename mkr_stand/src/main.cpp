@@ -23,6 +23,7 @@
 #include <SD.h>
 #include <Wire.h>
 #include "TorqueStand.h"
+#include "StandLeanCheck.h"
 
 // Optional load cell (HX711 on D0 = DOUT, D1 = SCK). 1 needs the library
 // "HX711 Arduino Library" by Bogdan Necula (Library Manager).
@@ -42,7 +43,7 @@ static HX711 hx;
 #endif
 
 // SAFETY_CHECKS 0 = plain ESC -> EDF stand test: no arming-switch check, no
-// low-voltage check, no heartbeat timeout. STOP / OFF, the 1000-2000 µs clamp
+// heartbeat timeout. STOP / OFF, the 1000-2000 µs clamp
 // and the 3 s ESC arming wait stay. Set to 1 to turn the checks back on.
 #ifndef SAFETY_CHECKS
 #define SAFETY_CHECKS 1
@@ -60,7 +61,7 @@ static const float    VDIV_RATIO      = 12.0f / 112.0f;
 static const float    V5_RATIO        = 6.8f / 16.8f;   // VIN -> 10k -> A2 -> 6.8k -> GND
 static const uint32_t V5_DIP_MV       = 4500;           // log a "5V DIP" event below this
 static const uint32_t LINK_BAUD       = 921600;
-#define FW_VERSION "stand-3.9.0-torque"   // shown at boot and by `status`
+#define FW_VERSION "stand-3.9.0-torque-tune"   // shown at boot and by `status`
 
 #define PIN_ARM  A1
 #define PIN_VBAT A3
@@ -80,7 +81,7 @@ static const uint32_t LINK_BAUD       = 921600;
 struct LineBuf { char b[64]; uint8_t n; };
 struct VaneCal { uint16_t z, p, m; };   // vane servo pulse at 0, +45, -45 deg (see "vanes")
 // Fault / warning switches (`fault off <name>`, panel: Log card). Message-only ones just stop the log line;
-// link and lv are real aborts (they map onto cfg hb / cfg lv). Until reset; the panel re-applies them.
+// link is a real abort (it maps onto cfg hb). Until reset; the panel re-applies them.
 enum : uint8_t { FM_V5DIP = 1, FM_IMU = 2, FM_STAB = 4, FM_THOLD = 8, FM_TOF = 16 };
 static uint8_t fault_mute = FM_V5DIP;   // no 5 V divider fitted yet: `fault on v5dip` once it is
 // ToF alpha-beta tracker; `ok` says whether h/v are valid (a zeroed height can be slightly negative).
@@ -207,6 +208,7 @@ static const char *reset_cause = "?";
 // Torque pipeline is opt-in; legacy stabilizer stays available unchanged.
 static airx::Mode torque_mode = airx::Legacy;
 static airx::Params torque_cfg;
+static airx::StandLeanCheck leanCheck;
 static airx::Grid torque_grid, torque_staging;
 static bool torque_shadow = true, torque_table_ready = false, torque_staging_on = false;
 static float torque_thrust_N = 0;
@@ -1490,7 +1492,7 @@ static void profileTick(uint32_t now) {
 //   Scaled down together if max|d| would pass vlim. (Sign of the real force: check on the stand.)
 //   d >= 0: us = z + (p - z) * d / 45        d < 0: us = z + (z - m) * d / 45
 // Separate slopes either side absorb a servo whose travel is not symmetric.
-// Operating limit +-22 deg (cfg vlim, up to 45), command slew 1000 deg/s (cfg vslew).
+// Operating limit +-40 deg by default (cfg vlim, up to 45), command slew 1000 deg/s (cfg vslew).
 // Telemetry at 25 Hz while the vanes are on: V,ms,mode,d1..d4 (deg x10),us1..us4,lim (deg)
 static const float VCAL_REF = 45.0f;            // calibration marks at +-45 deg
 // (struct VaneCal is defined near the top, with the other types: Arduino IDE prototypes)
@@ -1515,7 +1517,7 @@ static uint16_t vane_raw[4] = {0, 0, 0, 0};     // non-zero: raw pulse override 
 static uint16_t vane_us[4]  = {1500, 1500, 1500, 1500};
 static uint8_t  vmode = VM_HOLD;
 static uint32_t vt0 = 0, v_last_us = 0, v_last_out = 0;
-static float    v_amp = 22.0f, v_slew = 1000.0f, v_lim = 22.0f;
+static float    v_amp = 22.0f, v_slew = 1000.0f, v_lim = 40.0f;
 static const uint16_t RAW_MIN = 500, RAW_MAX = 2500;   // absolute pulse limits (jog / servo)
 // calibration wizard: 0 = off, 1 = jog to zero, 2 = jog to +45, 3 = jog to -45
 static uint8_t  vc_step = 0;
@@ -2087,15 +2089,53 @@ static bool stTarget(float t, float *lx, float *ly, float *r) {
   if (t < 31) { *r = st_roll; return true; }
   return t < 34;
 }
+// The new command never arms the ESC or starts a Hold. The existing STOP and
+// OFF paths stay available, and only the preselected Hold can supply airflow.
+static const char *leanCheckBlock() {
+  if (state != ST_HOLD) return "needs an existing steady Hold";
+  if (!stab_on || torque_mode == airx::Legacy || torque_shadow) return "needs LIVE torque controller ON";
+  if (!torque_bias_ok || torque_bias_lsm != scfg.lsm || !vanes_on) return "gyro/vanes not ready";
+  const char *why = nullptr;
+  if (!canRun(&why)) return why;  // Use the same arming profile as Hold.
+  if (!cfg.hb_ms || cfg.hb_ms > 1000) return "check heartbeat";
+  if (!booster::finite(torque_thrust_N) || torque_thrust_N < torque_cfg.minThrust || torque_result.lowThrust)
+    return "Hold below model range";
+  return nullptr;
+}
+// dir: 1..4 = toward V1..V4. V1/V3 lean along body x (Y-axis gains), V2/V4 along body y (X-axis gains).
+static float leanAlong(int dir) {
+  const int axis = (dir == 2 || dir == 4) ? 1 : 0;
+  const float sign = (dir == 3 || dir == 4) ? -1.0f : 1.0f;
+  return sign * (axis == 0 ? s_ty : -s_tx);
+}
+static int lean_dir = 1;
+static void startLeanCheck(uint32_t now, float lean, int dir) {
+  if (leanCheck.active || st_on) { out("# ERR test already running"); return; }
+  const char *why = leanCheckBlock();
+  if (why) { outf("# ERR leancheck: %s", why); return; }
+  if (!(lean >= 1 && lean <= 30) || lean + 5 > scfg.tiltmax) {
+    out("# ERR leancheck: lean must be 1..30 deg and 5 deg under stilt"); return;
+  }
+  if (fabsf(s_tx) > 5 || fabsf(s_ty) > 5 || fabsf(sp_lx) > 0.1f || fabsf(sp_ly) > 0.1f) {
+    out("# ERR leancheck: start near upright with an upright target"); return;
+  }
+  lean_dir = dir;
+  const bool ax1 = dir == 2 || dir == 4;
+  leanCheck.start(now, leanAlong(dir), lean, ax1 ? 1 : 0, (dir == 3 || dir == 4) ? -1.0f : 1.0f);
+  outf("# LEANCHECK start: %s deg toward V%d; body %c Kp %s Kd %s; auto-stop in 7 s",
+       fx(lean, 1), dir, ax1 ? 'X' : 'Y', fx(ax1 ? torque_cfg.kpx : torque_cfg.kpy, 3), fx(ax1 ? torque_cfg.kdx : torque_cfg.kdy, 3));
+}
 static void stTick(float dt, uint32_t now) {
   float lx = 0, ly = 0, r = 0;
   if (st_on && !stTarget((now - st_t0) / 1000.0f, &lx, &ly, &r)) { st_on = false; out("# STAB test done"); }
+  if (leanCheck.active) { if (leanCheck.axis == 0) lx = leanCheck.sign * leanCheck.target(now); else ly = leanCheck.sign * leanCheck.target(now); }
   if (torque_mode != airx::Legacy) r = 0; // new z controller damps spin; no heading target
   auto mv = [](float &v, float tgt, float step) { float e = tgt - v; v += e > step ? step : e < -step ? -step : e; };
   mv(sp_lx, lx, 20 * dt); mv(sp_ly, ly, 20 * dt); mv(sp_r, r, 30 * dt);
 }
 
 static void stabOff(const char *why) {
+  if (leanCheck.active) { leanCheck.active = false; out("# LEANCHECK cancelled"); }
   if (!stab_on) return;
   st_on = false; sp_lx = sp_ly = sp_r = 0;
   stab_on = false;
@@ -2111,6 +2151,10 @@ static float stabGain() {                        // hover thrust / thrust now, 0
 }
 static void stabTick(uint32_t now) {
   if (!stab_on) return;
+  if (leanCheck.active) {
+    const char *why = leanCheckBlock();
+    if (why) { abortRun(why); return; }
+  }
   uint32_t t = micros();
   if (t - s_last_us < 10000) return;             // 100 Hz = the BNO055 fusion rate
   float dt = (t - s_last_us) * 1e-6f;
@@ -2194,6 +2238,15 @@ static void stabTick(uint32_t now) {
     s_out[0] = (d[1]-d[3])*.5f; s_out[1] = (d[2]-d[0])*.5f;
     s_out[2] = (d[0]+d[1]+d[2]+d[3])*.25f;
     s_gs = torque_result.lowThrust ? 0 : torque_result.allocation.allocationScale;
+    if (leanCheck.record(now, leanAlong(lean_dir), s_gs)) {
+      goOff();  // cut thrust and neutralize vanes before publishing results
+      outf("# LEANCHECK result: start %s deg, peak during lean %s deg (target %s)",
+           ::fx(leanCheck.initialDeg, 1), ::fx(leanCheck.peakDeg, 1), ::fx(leanCheck.targetDeg, 1));
+      outf("# LEANCHECK return: crossed upright by %s deg; final error %s deg; limited %u%%; motor stopped",
+           ::fx(leanCheck.pastUprightDeg, 1), ::fx(leanCheck.finalErrorSum / leanCheck.finalCount, 2),
+           (unsigned)((100UL * leanCheck.limitedCount + leanCheck.count / 2) / leanCheck.count));
+      return;
+    }
     if (now - torque_report_ms >= 40) {
       torque_report_ms = now;
       const booster::Output &o = torque_result.allocation;
@@ -2223,7 +2276,7 @@ static void stabTick(uint32_t now) {
     s_last_out = now;
     char line[140];
     snprintf(line, sizeof line, "A,%lu,%s,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld", (unsigned long)now,
-             tilted ? "TILT" : st_on ? "TEST" : "ON", lroundf(s_tx * 10), lroundf(s_ty * 10), lroundf(s_roll * 10),
+             tilted ? "TILT" : (st_on || leanCheck.active) ? "TEST" : "ON", lroundf(s_tx * 10), lroundf(s_ty * 10), lroundf(s_roll * 10),
              lroundf(s_w[0] * 10), lroundf(s_w[1] * 10), lroundf(s_w[2] * 10),
              lroundf(s_out[0] * 10), lroundf(s_out[1] * 10), lroundf(s_out[2] * 10), lroundf(s_gs * 100),
              lroundf(sp_lx * 10), lroundf(sp_ly * 10), lroundf(sp_r * 10));
@@ -2923,13 +2976,13 @@ static void standStopVanes(const char *why) {
 }
 
 // ------------------------------------------------------- fault switches --
-static uint32_t fault_hb_saved = 1000, fault_lv_saved = 19800;
+static uint32_t fault_hb_saved = 1000;
 static void faultList() {
   auto st = [](bool on) { return on ? "on" : "OFF"; };
   char b[160];                                     // longer than outf's buffer
-  snprintf(b, sizeof b, "# FAULTS v5dip %s, imu %s, stab %s, thold %s, tof %s, link %s (hb %lu ms), lv %s (%lu mV)",
+  snprintf(b, sizeof b, "# FAULTS v5dip %s, imu %s, stab %s, thold %s, tof %s, link %s (hb %lu ms)",
            st(!(fault_mute & FM_V5DIP)), st(!(fault_mute & FM_IMU)), st(!(fault_mute & FM_STAB)), st(!(fault_mute & FM_THOLD)),
-           st(!(fault_mute & FM_TOF)), st(cfg.hb_ms != 0), (unsigned long)cfg.hb_ms, st(cfg.lv_mv != 0), (unsigned long)cfg.lv_mv);
+           st(!(fault_mute & FM_TOF)), st(cfg.hb_ms != 0), (unsigned long)cfg.hb_ms);
   out(b);
   overrideStatus();
 }
@@ -2943,17 +2996,13 @@ static void faultCommand(const char *a1, const char *n) {
   bool all = !strcmp(n, "all"), hit = all;
   struct { const char *n; uint8_t bit; } M[] = {{"v5dip", FM_V5DIP}, {"imu", FM_IMU}, {"stab", FM_STAB}, {"thold", FM_THOLD}, {"tof", FM_TOF}};
   for (auto &m : M) if (all || !strcmp(n, m.n)) { if (on) fault_mute &= ~m.bit; else fault_mute |= m.bit; hit = true; }
-  // link and lv are real aborts: only switched by name, never by "all"
+  // link is a real abort: only switched by name, never by "all"
   if (!strcmp(n, "link")) {                        // heartbeat abort (the XIAO sends hb while the panel is open)
     if (on) { if (!cfg.hb_ms) cfg.hb_ms = fault_hb_saved; } else { if (cfg.hb_ms) fault_hb_saved = cfg.hb_ms; cfg.hb_ms = 0; }
     hit = true;
   }
-  if (!strcmp(n, "lv")) {                          // low-pack abort / start refusal (needs a working pack reading)
-    if (on) { if (!cfg.lv_mv) cfg.lv_mv = fault_lv_saved; } else { if (cfg.lv_mv) fault_lv_saved = cfg.lv_mv; cfg.lv_mv = 0; }
-    hit = true;
-  }
   if (!strcmp(n, "xdip")) return;                  // the XIAO handles its own 5V DIP line
-  if (!hit) { outf("# ERR unknown fault %s (v5dip imu stab thold tof link lv all)", n); return; }
+  if (!hit) { outf("# ERR unknown fault %s (v5dip imu stab thold tof link all)", n); return; }
   faultList();
 }
 
@@ -2975,7 +3024,7 @@ static void printCfg() {
        fx2(b, pct50_x100(cfg.end_us)), fx2(c, cfg.step_us / 2));
   outf("# cfg hold %lu ms down %d hb %lu ms arm %lu ms", (unsigned long)cfg.hold_ms,
        cfg.down, (unsigned long)cfg.hb_ms, (unsigned long)cfg.arm_ms);
-  outf("# cfg lv %lu mV gain %ld/1000 rate %u Hz vanehz %u Hz", (unsigned long)cfg.lv_mv,
+  outf("# cfg gain %ld/1000 rate %u Hz vanehz %u Hz",
        lroundf(cfg.vb_gain * 1000.0f), cfg.esc_hz, cfg.vane_hz);
   outf("# cfg scale %ld/100 slew %ld/100 per s", lroundf(cfg.prof_scale * 100.0f),
        lroundf(cfg.prof_slew * 100.0f));
@@ -3017,7 +3066,7 @@ static void printHelp() {
   out("# land          Z-hold: descend and land now");
   out("# cfg z...      ztgt zhold zclimb zdesc zceil zmass ztmax");
   out("#               ztgam zkp zkd zki zumax zqa zqb zpre zbump");
-  out("# cfg vsense 0|1  pack sense on A3 off/on");
+  out("# cfg vsense 0|1  thrust model: 22.4 V (default) / A3 reading");
   out("# cfg lsmlpf 0..7  accel low-pass (6 = ~8 Hz)");
   out("#               zvib zliftz zliftv zvibref (vibration/liftoff)");
   out("# hold <pct>    hold one level, e.g. hold 6.5");
@@ -3026,7 +3075,7 @@ static void printHelp() {
   out("# status        state, voltage, config");
   out("# cfg <k> <v>   start end step(%) hold(ms) down(0/1)");
   out("#               scale(0.05-1) slew(/s) hxcal lever imuhz");
-  out("#               hb(ms,0=off) arm(ms) lv(mV) gain");
+  out("#               hb(ms,0=off) arm(ms) gain");
   out("# rate <hz>     ESC frame rate 50..400 (pulse us kept)");
   out("# vanes on|off  servo pulses on (neutral) / off");
   out("# vane <n> <deg>  V1..V4 to a vane angle (+-vlim, default 22)");
@@ -3052,6 +3101,7 @@ static void printHelp() {
   out("# vport [<n> <d2..d5>]  which pin drives vane n (swaps); vwiggle <n>");
   out("#               vamp (test amplitude) vslew (deg/s)");
   out("# vanehz <hz>   vane frame rate 50..330");
+  out("# leancheck [deg] [v1|v2|v3|v4]  7 s restrained-stand lean (default 2 deg toward V1, max 30) and return, report result and stop Hold");
   out("# hb            heartbeat (silent)");
 }
 
@@ -3090,9 +3140,6 @@ static void cmdCfg(char *k, char *v) {
   } else if (!strcmp(k, "arm")) {
     if (n < 1000 || n > 20000) { out("# ERR arm: 1000..20000 ms"); return; }
     cfg.arm_ms = n;
-  } else if (!strcmp(k, "lv")) {
-    if (n < 0 || n > 26000) { out("# ERR lv: 0..26000 mV"); return; }
-    cfg.lv_mv = n;
   } else if (!strcmp(k, "scale")) {
     float g = strtof(v, nullptr);
     if (g < 0.05f || g > 1.0f) { out("# ERR scale: 0.05..1.0"); return; }
@@ -3227,7 +3274,7 @@ static void cmdCfg(char *k, char *v) {
     return;
   } else if (!strcmp(k, "vsense")) {      // the low-pack check is separate: `fault on lv`
     cfg.vsense = (n != 0);
-    outf("# pack sense %s", cfg.vsense ? "ON (A3 divider)" : "OFF: A3 ignored, thrust model uses 22.4 V, no LV check");
+    outf("# pack sense %s", cfg.vsense ? "ON (A3 divider)" : "OFF: A3 ignored, thrust model uses 22.4 V");
     return;
   } else if (!strcmp(k, "imuhz")) {
     if (n < 10 || n > 200) { out("# ERR imuhz: 10..200"); return; }
@@ -3256,6 +3303,21 @@ static void handleLine(char *line) {
   if (!strcmp(cmd, "off"))    { goOff(); return; }
   if (!strcmp(cmd, "status")) { printStatus(); return; }
   if (!strcmp(cmd, "help") || !strcmp(cmd, "?")) { printHelp(); return; }
+  if (!strcmp(cmd, "leancheck")) {
+    // leancheck [deg] [v1|v2|v3|v4]; a lone v1..v4 keeps the 2 deg default
+    const char *d = (arg1 && arg1[0] == 'v') ? arg1 : arg2;
+    const float deg = (arg1 && arg1[0] != 'v') ? (float)atof(arg1) : 2.0f;
+    int dir = 1;
+    if (d) { if (d[0] == 'v' && d[1] >= '1' && d[1] <= '4' && !d[2]) dir = d[1] - '0'; else { out("# ERR leancheck [deg] [v1|v2|v3|v4]"); return; } }
+    startLeanCheck(millis(), deg, dir);
+    return;
+  }
+  if (leanCheck.active) {
+    if (arg1 && !strcmp(arg1, "off")) { abortRun("operator off during leancheck"); return; }
+    if (!strcmp(cmd, "torque") && arg1 && !strcmp(arg1,"status")) { torqueStatus(); return; }
+    if (!strcmp(cmd, "stab") && arg1 && !strcmp(arg1,"status")) { stabStatus(); return; }
+    out("# ERR leancheck running: STOP to end early"); return;
+  }
   if (!strcmp(cmd, "cfg"))    { cmdCfg(arg1, arg2); return; }
   if (!strcmp(cmd, "torque")) { torqueCommand(arg1); return; }
   if (!strcmp(cmd, "tlut")) { torqueTableCommand(arg1, arg2); return; }
