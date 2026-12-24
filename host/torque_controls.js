@@ -12,14 +12,16 @@ const tcDefs=[
  ['tforce','Mechanical/force sign',-1,-1,1,2]];
 let tcEpoch=0,tcBusy=false,tcWaiters=[],tcLast=null;
 function cancelTorqueSequence(){tcEpoch++;for(const w of tcWaiters){clearTimeout(w.timer);w.reject(Error('Cancelled'));}tcWaiters=[];}
+function tcShow(){if(!tcLast)return;
+  tcNote(`Controller: ${['legacy','physics','lookup'][tcLast.mode]} · ${tcLast.on?'ON':'OFF'} · ${tcLast.preview?'PREVIEW':'LIVE selected'} · gyro ${tcLast.bias?'zeroed':'not zeroed'} · lookup ${tcLast.ready?'loaded':'example only'}${tcLast.zero?' · zeroing…':''}`);
+  if(!tcLast.on){$('tc_values').textContent='Controller OFF. No active torque/vane correction commands.';$('tc_vanes').innerHTML='';}}
 function tcNote(s){$('tc_state').textContent=s;}
 function torqueEvent(line){
  if(line.startsWith('# ERR'))for(const w of [...tcWaiters]){clearTimeout(w.timer);w.reject(Error(line));tcWaiters=tcWaiters.filter(x=>x!==w);}
  for(const w of [...tcWaiters])if(w.match(line)){clearTimeout(w.timer);w.resolve(line);tcWaiters=tcWaiters.filter(x=>x!==w);}
  if(line.startsWith('# TPAR ')){const p=line.split(' '),el=$('tc_'+p[2]);if(el)el.value=(+p[3]/1e6).toString();}
- if(line.startsWith('# TCFG ')){const p=line.split(' ');tcLast={mode:+p[2],preview:+p[3],ready:+p[4],bias:+p[5],zero:+p[6],on:+p[7]};
-  tcNote(`Controller: ${['legacy','physics','lookup'][tcLast.mode]} · ${tcLast.on?'ON':'OFF'} · ${tcLast.preview?'PREVIEW':'LIVE selected'} · gyro ${tcLast.bias?'zeroed':'not zeroed'} · lookup ${tcLast.ready?'loaded':'example only'}${tcLast.zero?' · zeroing…':''}`);
-  if(!tcLast.on)$('tc_values').textContent='Controller OFF. No active torque/vane correction commands.';}
+ if(line.startsWith('# TCFG ')){const p=line.split(' ');tcLast={mode:+p[2],preview:+p[3],ready:+p[4],bias:+p[5],zero:+p[6],on:+p[7]};tcShow();}
+ if(tcLast&&/^# STAB (ON|off)/.test(line)){tcLast.on=line.startsWith('# STAB ON')?1:0;tcShow();}   // `stab on|off` sends no TCFG line
  if(line.startsWith('B,')){const p=line.split(',');if(p.length<17)return;
   $('tc_values').textContent=`${+p[3]?'PREVIEW / no vane correction output':'LIVE'} · modeled thrust ${(p[4]/1000).toFixed(2)} N · requested torque [${p.slice(5,8).map(v=>(v/1e6).toFixed(4)).join(', ')}] N·m · allocation ${(p[16]/1000).toFixed(3)}`;
   $('tc_vanes').innerHTML=[0,1,2,3].map(i=>`<tr><td>V${i+1}</td><td>${(p[8+i]/1000).toFixed(3)}</td><td>${(p[12+i]/1000).toFixed(2)}</td><td>${vstate.us?.[i]??'—'}</td></tr>`).join('');
@@ -31,9 +33,9 @@ async function tcSend(command,match,timeout=2500){
  try{const response=await fetch('/api/cmd?c='+encodeURIComponent(command),{cache:'no-store'});if(!response.ok)throw Error('Command HTTP '+response.status);return await ack;}
  catch(e){clearTimeout(waiter.timer);tcWaiters=tcWaiters.filter(w=>w!==waiter);ack.catch(()=>{});throw e;}
 }
-async function tcJob(job){if(tcBusy){tcNote('Wait for the current operation or press STOP.');return;}tcBusy=true;const epoch=tcEpoch;
- const step=async(c,m,t)=>{if(epoch!==tcEpoch)throw Error('Cancelled');const v=await tcSend(c,m,t);if(epoch!==tcEpoch)throw Error('Cancelled');return v;};
- try{await job(step);}catch(e){tcNote(e.message);if(epoch===tcEpoch)send('stab off');}finally{tcBusy=false;}}
+async function tcJob(job){if(tcBusy){tcNote('Wait for the current operation or press STOP.');return;}tcBusy=true;const epoch=tcEpoch;let changed=false;   // only a job that changed something may switch the stabilizer off when it fails
+ const step=async(c,m,t)=>{if(epoch!==tcEpoch)throw Error('Cancelled');if(c!=='torque status')changed=true;const v=await tcSend(c,m,t);if(epoch!==tcEpoch)throw Error('Cancelled');return v;};
+ try{await job(step);}catch(e){tcNote(e.message);if(changed&&epoch===tcEpoch)send('stab off');}finally{tcBusy=false;}}
 const tcCfg=()=>Object.fromEntries(tcDefs.map(([k])=>[k,+$('tc_'+k).value]));
 function tcValidate(values){for(const[k,,def,lo,hi]of tcDefs){const v=values[k];if(!Number.isFinite(v)||v<lo||v>hi)throw Error(k+' out of range');}
  if(![-1,1].includes(values.tforce)||values.tlimit>values.tlinear||values.ttmin>=values.ttmax||values.tpreview<values.ttmin||values.tpreview>values.ttmax)throw Error('Inconsistent force sign, angles or thrust interval');}

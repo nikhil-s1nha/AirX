@@ -48,7 +48,7 @@ static HX711 hx;
 #define SAFETY_CHECKS 1
 #endif
 #ifndef REQUIRE_ARM_SWITCH
-#define REQUIRE_ARM_SWITCH SAFETY_CHECKS
+#define REQUIRE_ARM_SWITCH 0   // no switch fitted on this stand; 1 = A1 must go OFF then ON before a run
 #endif
 
 // ---------------------------------------------------------------- constants --
@@ -60,7 +60,7 @@ static const float    VDIV_RATIO      = 12.0f / 112.0f;
 static const float    V5_RATIO        = 6.8f / 16.8f;   // VIN -> 10k -> A2 -> 6.8k -> GND
 static const uint32_t V5_DIP_MV       = 4500;           // log a "5V DIP" event below this
 static const uint32_t LINK_BAUD       = 921600;
-#define FW_VERSION "stand-3.4.1-torque"   // shown at boot and by `status`
+#define FW_VERSION "stand-3.9.0-torque"   // shown at boot and by `status`
 
 #define PIN_ARM  A1
 #define PIN_VBAT A3
@@ -82,7 +82,7 @@ struct VaneCal { uint16_t z, p, m; };   // vane servo pulse at 0, +45, -45 deg (
 // Fault / warning switches (`fault off <name>`, panel: Log card). Message-only ones just stop the log line;
 // link and lv are real aborts (they map onto cfg hb / cfg lv). Until reset; the panel re-applies them.
 enum : uint8_t { FM_V5DIP = 1, FM_IMU = 2, FM_STAB = 4, FM_THOLD = 8, FM_TOF = 16 };
-static uint8_t fault_mute = 0;
+static uint8_t fault_mute = FM_V5DIP;   // no 5 V divider fitted yet: `fault on v5dip` once it is
 // ToF alpha-beta tracker; `ok` says whether h/v are valid (a zeroed height can be slightly negative).
 // Up here with the other types: the Arduino IDE puts its function prototypes above the ToF section.
 struct TofTrack { float h = 0, v = 0; uint32_t t = 0; uint8_t outn = 0; bool ok = false; };
@@ -90,6 +90,8 @@ static LineBuf rx_buf[2];          // [0] = USB, [1] = Serial1 link
 
 enum State : uint8_t { ST_OFF, ST_IDLE, ST_SWEEP, ST_HOLD, ST_PROFILE, ST_ZHOLD, ST_THOLD };
 static const char *const STATE_NAME[] = {"OFF", "IDLE", "SWEEP", "HOLD", "PROFILE", "ZHOLD", "THOLD"};
+enum I2cEnd : uint8_t { I2C_GOOD, I2C_NACK, I2C_LATE };   // how an I2C transfer ended
+struct Gap { uint32_t last, max; };                 // loop timing, us
 static bool isRunning(State s) { return s == ST_SWEEP || s == ST_HOLD || s == ST_PROFILE || s == ST_ZHOLD || s == ST_THOLD; }
 
 // ---------------------------------------------------- simulated thrust profile --
@@ -131,9 +133,9 @@ struct Config {
   uint16_t vane_hz   = 50;     // 330 only after B3 confirms the DS-239MG is happy
   uint32_t hb_ms     = SAFETY_CHECKS ? 1000 : 0;   // abort if no line from the host (0 = off)
   uint32_t arm_ms    = 3000;   // minimum time at 1000 µs before any run
-  uint32_t lv_mv     = SAFETY_CHECKS ? 19800 : 0;  // 3.30 V/cell x 6 (0 = off)
+  uint32_t lv_mv     = 0;      // low-pack limit, 0 = off: no pack sensor fitted yet (19800 = 3.30 V/cell x 6)
   float    vb_gain   = 1.000f; // DMM calibration of A3
-  bool     vsense    = true;   // false = no divider on A3: ignore it (no LV check, thrust model at 22.4 V)
+  bool     vsense    = false;  // false = no divider on A3: ignore it (no LV check, thrust model at 22.4 V)
   float    prof_scale = 0.50f; // profile cap: fraction of full thrust. Raise run by run.
   float    prof_slew  = 2.0f;  // max change of thrust fraction per second (fan spool ~0.08 s)
   float    hx_cal     = 1.0f;  // load cell counts per gram (calibrate with a known weight)
@@ -152,6 +154,19 @@ static uint32_t last_rx_ms    = 0;
 // Link age check. last_rx_ms can be a few ms NEWER than the loop's `now` (a line read after `now` was
 // taken), so the difference must be signed: unsigned, it wraps to a huge age and a false timeout.
 static bool linkSilent(uint32_t now, uint32_t ms) { return (int32_t)(now - last_rx_ms) > (int32_t)ms; }
+// One-time fault override (`override tilt lv`): the named faults are ignored, through the next run only.
+// Height holds (zhold, thold) keep their own sensor aborts: their throttle is computed from that sensor.
+// Cleared by the end of that run, STOP, OFF, a reset, or 120 s without a run. The ESC arming wait still applies.
+enum : uint8_t { OVR_OFF, OVR_ARMED, OVR_ACTIVE };
+static uint8_t  ovr           = OVR_OFF;
+static uint32_t ovr_ms        = 0;
+static uint8_t  ovr_mask      = 0;   // the faults named
+static uint8_t  ovr_seen      = 0;   // faults already reported in this run
+enum : uint8_t { OF_ARM = 2, OF_LV = 4, OF_TILT = 8, OF_IMU = 16, OF_MODEL = 32, OF_LATE = 64 };
+static bool overridden(uint8_t bit, const char *what);   // true = ignore this fault (says so once per run)
+static void overrideClear();
+static void noOverride(const char *what);                 // says so when the override is on but can't help
+static void refuse(const char *err);                      // an # ERR line + that note
 static uint32_t off_at        = 0;   // pending "off" after a run is stopped (0 = none)
 static bool     vanes_on      = false;
 
@@ -205,29 +220,83 @@ static uint32_t torque_service_us = 0, torque_report_ms = 0;
 static void standStopVanes(const char *why);
 
 // ------------------------------------------------------------------ output --
-// Serial1 TX goes straight to the SERCOM5 data register instead of through the
-// core's TX ring buffer. That buffer's element counter is not interrupt-safe on
-// the SAMD core, and bytes came out of order (the first bytes of a line jumped
-// into the tail of the previous one). Blocking writes cost ~11 µs per byte at
-// 921 600 Bd. Serial1 reception is untouched.
-static void linkWrite(const char *s) {
-  while (*s) {
-    while (!SERCOM5->USART.INTFLAG.bit.DRE) {}
-    SERCOM5->USART.DATA.reg = (uint8_t)*s++;
+// Serial1 TX: lines go into a ring that the DMA controller feeds to SERCOM5, so logging does not hold up the control loop.
+// (The core's own TX buffer is not interrupt-safe on the SAMD core: bytes came out of order.) No interrupts are used: txPump()
+// starts the next block, from out() and from every loop pass. When the ring is nearly full, data lines (I, A, B, T, ...) are
+// dropped whole and counted; '#' lines wait for room. Serial1 reception is untouched.
+static const uint16_t TX_N = 4096, TX_KEEP = 1024;        // TX_KEEP: room only '#' lines may use
+static char     tx_buf[TX_N];
+static uint16_t tx_head = 0, tx_tail = 0, tx_dma = 0;     // write here, sending from here, bytes the DMA is sending now
+static uint32_t tx_drop = 0;
+static DmacDescriptor tx_desc __attribute__((aligned(16))), tx_wb __attribute__((aligned(16)));
+
+static void txInit() {
+  PM->AHBMASK.reg |= PM_AHBMASK_DMAC;
+  PM->APBBMASK.reg |= PM_APBBMASK_DMAC;
+  DMAC->BASEADDR.reg = (uint32_t)&tx_desc;
+  DMAC->WRBADDR.reg = (uint32_t)&tx_wb;
+  DMAC->CTRL.reg = DMAC_CTRL_DMAENABLE | DMAC_CTRL_LVLEN(0xF);
+  DMAC->CHID.reg = 0;                                     // channel 0, the only one used
+  DMAC->CHCTRLA.reg = DMAC_CHCTRLA_SWRST;
+  while (DMAC->CHCTRLA.reg & DMAC_CHCTRLA_SWRST) {}
+  DMAC->CHCTRLB.reg = DMAC_CHCTRLB_TRIGSRC(SERCOM5_DMAC_ID_TX) | DMAC_CHCTRLB_TRIGACT_BEAT;
+}
+static bool txDone() { return DMAC->CHINTFLAG.reg & (DMAC_CHINTFLAG_TCMPL | DMAC_CHINTFLAG_TERR); }
+static void txStart(const char *p, uint16_t n) {
+  DMAC->CHINTFLAG.reg = DMAC_CHINTFLAG_TCMPL | DMAC_CHINTFLAG_TERR;
+  tx_desc.BTCTRL.reg = DMAC_BTCTRL_VALID | DMAC_BTCTRL_BEATSIZE_BYTE | DMAC_BTCTRL_SRCINC;
+  tx_desc.BTCNT.reg = n;
+  tx_desc.SRCADDR.reg = (uint32_t)(p + n);                // the DMA wants the END address
+  tx_desc.DSTADDR.reg = (uint32_t)&SERCOM5->USART.DATA.reg;
+  tx_desc.DESCADDR.reg = 0;
+  __DMB();
+  DMAC->CHCTRLA.reg = DMAC_CHCTRLA_ENABLE;
+}
+static void txPump() {
+  if (tx_dma) {
+    if (!txDone()) return;
+    tx_tail = (tx_tail + tx_dma) % TX_N;
+    tx_dma = 0;
+  }
+  if (tx_head == tx_tail) return;
+  tx_dma = (tx_head > tx_tail ? tx_head : TX_N) - tx_tail;   // up to the end of the ring, the rest next time
+  txStart(tx_buf + tx_tail, tx_dma);
+}
+static uint16_t txFree() { return (uint16_t)((tx_tail + TX_N - 1 - tx_head) % TX_N); }
+static void linkWrite(const char *s, uint16_t n, bool must) {
+  txPump();
+  const uint16_t need = n + (must ? 0 : TX_KEEP);
+  if (need > TX_N - 1) { tx_drop++; return; }
+  for (uint32_t t0 = millis(); txFree() < need; txPump())
+    if (!must || millis() - t0 > 50) { tx_drop++; return; }  // 50 ms: the whole ring drains in 45
+  for (uint16_t i = 0; i < n; i++) { tx_buf[tx_head] = s[i]; tx_head = (tx_head + 1) % TX_N; }
+  txPump();
+}
+
+// USB copy of every line, while a terminal is open. The core waits up to 70 ms for a computer that stopped reading,
+// so each 64-byte packet is only sent once the last one is gone, waiting 2 ms at most.
+static bool usb_open = false;
+static const uint8_t USB_CDC_IN = 3;                       // the core's CDC data IN endpoint
+static bool usbReady() { return !USB->DEVICE.DeviceEndpoint[USB_CDC_IN].EPSTATUS.bit.BK1RDY; }
+static void usbWrite(const char *s, uint16_t n) {
+  static bool stuck = false;
+  while (n) {
+    for (uint32_t t0 = micros(); !usbReady();) if (stuck || micros() - t0 > 2000) { stuck = true; return; }
+    if (stuck) { stuck = false; Serial.write("\r\n", 2); continue; }    // end the line that was cut
+    const uint16_t k = n > 63 ? 63 : n;
+    Serial.write((const uint8_t *)s, k);
+    s += k; n -= k;
   }
 }
 
-// `if (Serial)` on the SAMD core contains a 10 ms delay, so the USB state is
-// checked once a second in loop() and cached here.
-static bool usb_open = false;
-
 static void out(const char *s) {
-  linkWrite(s);
-  linkWrite("\r\n");
-  if (usb_open) {
-    Serial.write(s);
-    Serial.write("\r\n");
-  }
+  const uint16_t n = strlen(s);
+  const bool must = s[0] == '#';
+  char b[300];
+  if (n > sizeof b - 2) { tx_drop++; return; }
+  memcpy(b, s, n); b[n] = '\r'; b[n + 1] = '\n';
+  linkWrite(b, n + 2, must);
+  if (usb_open) usbWrite(b, n + 2);
 }
 
 static void outf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -364,7 +433,79 @@ static void emitStep() {
        fx2(a, pct50_x100(thr_us)), fx2(b, duty_x100(thr_us)));
 }
 
+static const struct { const char *name, *alias; uint8_t bit; } OVR_NAMES[] = {
+  {"lv", " lv pack ", OF_LV}, {"arm", " arm switch ", OF_ARM}, {"tilt", " tilt stilt ", OF_TILT},
+  {"imu", " imu bno lsm ", OF_IMU}, {"model", " model ", OF_MODEL}, {"late", " late ", OF_LATE},
+};
+static void overrideStatus() {
+  if (ovr == OVR_OFF) { out("# OVERRIDE off: normal fault checks apply"); return; }
+  char n[40] = "";
+  for (auto &e : OVR_NAMES) if (ovr_mask & e.bit) { strcat(n, " "); strcat(n, e.name); }
+  outf(ovr == OVR_ACTIVE ? "# OVERRIDE ACTIVE:%s; this run only" : "# OVERRIDE armed:%s; next run only, start it within 120 s", n);
+}
+static void overrideClear() {
+  if (ovr == OVR_OFF) return;
+  ovr = OVR_OFF; ovr_mask = ovr_seen = 0;
+  overrideStatus();
+}
+static bool overridden(uint8_t bit, const char *what) {
+  if (ovr == OVR_OFF) return false;
+  const bool yes = ovr_mask & bit;
+  if (!(ovr_seen & bit)) { ovr_seen |= bit; outf(yes ? "# OVERRIDE ignored: %s" : "# OVERRIDE can't skip: %s (not named in it)", what); }
+  return yes;
+}
+static void noOverride(const char *what) {
+  if (ovr != OVR_OFF) outf("# OVERRIDE can't skip: %s", what);
+}
+static void refuse(const char *err) {
+  out(err);
+  noOverride("this is needed to run, it isn't a fault");
+}
+static bool nameIn(const char *names, const char *n) {
+  char key[24]; snprintf(key, sizeof key, " %s ", n);
+  return strstr(names, key) != nullptr;
+}
+static const char *notOverridable(const char *n) {   // nullptr = not one of these
+  static const struct { const char *names, *why; } NO[] = {
+    {" link wifi wi-fi panel hb heartbeat cable timeout ", "a lost link always stops the motor"},
+    {" stop off x ", "STOP and OFF always work"},
+    {" esc arming on ", "the ESC needs its 3 s at 1000 us"},
+    {" zero gyro live torque tlut ", "torque live needs its setup steps first (gyro zero, valid settings)"},
+    {" thold zhold tof height ", "a height hold computes its throttle from its sensors"},
+  };
+  for (auto &e : NO) if (nameIn(e.names, n)) return e.why;
+  return nullptr;
+}
+// override <fault> [<fault> ...] | off | status. All names must be good, or nothing changes.
+static void overrideCommand(const char *a1, const char *a2) {
+  if (a1 && !strcmp(a1, "off")) { if (ovr == OVR_OFF) overrideStatus(); else overrideClear(); return; }
+  if (a1 && !strcmp(a1, "status")) { overrideStatus(); return; }
+  if (!a1 || !strcmp(a1, "all")) { out("# ERR name the faults: override lv|arm|tilt|imu|model|late  (or off, status)"); return; }
+  uint8_t add = 0;
+  for (const char *n = a1; n; n = n == a1 ? a2 : strtok(nullptr, " \t")) {
+    uint8_t bit = 0;
+    for (auto &e : OVR_NAMES) if (nameIn(e.alias, n)) bit = e.bit;
+    if (!bit) {
+      const char *why = notOverridable(n);
+      if (why) { outf("# ERR can't override %s", n); outf("# OVERRIDE can't skip: %s", why); }
+      else outf("# ERR unknown fault %.20s: override lv|arm|tilt|imu|model|late", n);
+      return;
+    }
+    add |= bit;
+  }
+  if (ovr == OVR_OFF) ovr_mask = 0;
+  ovr = isRunning(state) ? OVR_ACTIVE : OVR_ARMED; ovr_ms = millis();
+  ovr_mask |= add; ovr_seen &= ~add;
+  overrideStatus();
+}
+static void overrideTick(uint32_t now) {
+  if (ovr != OVR_ARMED) return;
+  if (isRunning(state)) { ovr = OVR_ACTIVE; overrideStatus(); }
+  else if ((int32_t)(now - ovr_ms) > 120000) overrideClear();
+}
+
 static void toIdle() {
+  overrideClear();                               // one run only
   escWrite(THR_FLOOR_US);
   if (prof_file) prof_file.close();
   prof_phase = 0;
@@ -376,7 +517,7 @@ static void toIdle() {
 static void abortRun(const char *why) {
   standStopVanes(why); // STOP/ESC/link/arm faults must stop the controller as well as the EDF.
   bool was_running = isRunning(state);
-  if (state != ST_OFF) toIdle();
+  if (state != ST_OFF) toIdle(); else overrideClear();
   outf("# ABORT %s%s", why, was_running ? "" : " (not running)");
 }
 
@@ -389,6 +530,7 @@ static void goOff() {
     out("# STOPPING, pulses off in 0.5 s");
     return;
   }
+  overrideClear();
   escPulses(false);
   state = ST_OFF;
   off_at = 0;
@@ -396,14 +538,14 @@ static void goOff() {
 }
 
 static bool canRun(const char **why) {
-  if (state == ST_OFF) { *why = "pulses off: send 'on' first"; return false; }
+  if (state == ST_OFF) { noOverride("the ESC has to be ON first"); *why = "pulses off: send 'on' first"; return false; }
   if (off_at)          { *why = "turning off"; return false; }
-  if (millis() - pulses_since < cfg.arm_ms) { *why = "ESC still arming at 1000 us"; return false; }
+  if (millis() - pulses_since < cfg.arm_ms) { noOverride("the ESC arming wait"); *why = "ESC still arming at 1000 us"; return false; }
 #if REQUIRE_ARM_SWITCH
-  if (!a1_seen_high) { *why = "arm switch was ON at boot: switch it OFF then ON"; return false; }
-  if (!a1_low)       { *why = "arm switch is OFF"; return false; }
+  if (!a1_seen_high && !overridden(OF_ARM, "arm switch")) { *why = "arm switch was ON at boot: switch it OFF then ON"; return false; }
+  if (!a1_low && !overridden(OF_ARM, "arm switch"))       { *why = "arm switch is OFF"; return false; }
 #endif
-  if (cfg.lv_mv && vpack_valid() && vpack_v * 1000.0f < cfg.lv_mv) { *why = "pack below lv limit"; return false; }
+  if (cfg.lv_mv && vpack_valid() && vpack_v * 1000.0f < cfg.lv_mv && !overridden(OF_LV, "low pack")) { *why = "pack below lv limit"; return false; }
   return true;
 }
 
@@ -805,7 +947,7 @@ static ZCore   zc;
 static uint32_t z_last_us = 0, z_last_out = 0, z_fail = 0;
 
 // -------------------------------------------------------------------- IMUs --
-// Direct register access on the STEMMA QT chain (SERCOM0, 400 kHz): no libraries.
+// Direct register access on the STEMMA QT chain (SERCOM2, 400 kHz): no libraries.
 //   BNO055   0x28  IMUPLUS fusion, 100 Hz. Burst 0x08..0x35 (46 bytes).
 //   LSM6DSOX 0x6A  833 Hz, +-16 g, +-2000 dps. Burst 0x20..0x2D (temp, gyro, accel).
 //   LIS3MDL  0x1C  80 Hz UHP, +-4 gauss. Burst 0x28..0x2D.
@@ -824,21 +966,103 @@ static void waitMs(uint32_t ms) {
   while (millis() - t0 < ms) wdtFeed();
 }
 
-static bool i2cWr(uint8_t addr, uint8_t reg, uint8_t val) {
-  Wire.beginTransmission(addr);
-  Wire.write(reg);
-  Wire.write(val);
-  return Wire.endTransmission() == 0;
-}
+// I2C with a time limit. The core's Wire calls wait forever on a stuck bus; these give up after I2C_MAX_US, reset the bus
+// and report a failed read. (Wire still sets the bus up and serves the VL53L0X library, which only runs while idle.)
+#define I2CM (SERCOM2->I2CM)                     // PERIPH_WIRE on the MKR Zero: SDA = D11, SCL = D12
+static const uint32_t I2C_MAX_US = 5000;         // longest read (46 bytes) takes ~1.2 ms, plus BNO055 clock stretching
+static uint32_t i2c_t0 = 0, i2c_max_us = 0, i2c_timeouts = 0, i2c_hold_ms = 0;
+static bool     i2c_held = false;                // SDA stuck low even after a reset: leave the bus alone for a while
 
-static bool i2cRd(uint8_t addr, uint8_t reg, uint8_t *buf, uint8_t n) {
-  Wire.beginTransmission(addr);
-  Wire.write(reg);
-  if (Wire.endTransmission(false) != 0) return false;
-  if (Wire.requestFrom(addr, n) != n) return false;
-  for (uint8_t i = 0; i < n; i++) buf[i] = (uint8_t)Wire.read();
+static void i2cReset() {
+  Wire.end();
+  pinMode(PIN_WIRE_SDA, INPUT_PULLUP);
+  pinMode(PIN_WIRE_SCL, INPUT_PULLUP);
+  delayMicroseconds(5);
+  if (!digitalRead(PIN_WIRE_SDA)) {              // a sensor is stuck mid-byte: clock it out, then STOP
+    for (int i = 0; i < 9; i++) {
+      digitalWrite(PIN_WIRE_SCL, LOW);  pinMode(PIN_WIRE_SCL, OUTPUT);       delayMicroseconds(5);
+      pinMode(PIN_WIRE_SCL, INPUT_PULLUP);                                   delayMicroseconds(5);
+    }
+    digitalWrite(PIN_WIRE_SDA, LOW);    pinMode(PIN_WIRE_SDA, OUTPUT);       delayMicroseconds(5);
+    pinMode(PIN_WIRE_SDA, INPUT_PULLUP);                                     delayMicroseconds(5);
+  }
+  i2c_held = !digitalRead(PIN_WIRE_SDA) || !digitalRead(PIN_WIRE_SCL);
+  i2c_hold_ms = millis();
+  Wire.begin();
+  Wire.setClock(400000);
+}
+static bool i2cLate() { return micros() - i2c_t0 > I2C_MAX_US; }
+static bool i2cSync() { while (I2CM.SYNCBUSY.reg) if (i2cLate()) return false; return true; }
+static bool i2cFlag() {                          // wait for the byte to finish; false = too late
+  while (!(I2CM.INTFLAG.reg & (SERCOM_I2CM_INTFLAG_MB | SERCOM_I2CM_INTFLAG_SB))) if (i2cLate()) return false;
   return true;
 }
+static I2cEnd i2cRun(uint8_t addr, const uint8_t *w, uint8_t nw, uint8_t *b, uint8_t n) {
+  const uint16_t BAD = SERCOM_I2CM_STATUS_RXNACK | SERCOM_I2CM_STATUS_BUSERR | SERCOM_I2CM_STATUS_ARBLOST;
+  while ((I2CM.STATUS.reg & SERCOM_I2CM_STATUS_BUSSTATE_Msk) == SERCOM_I2CM_STATUS_BUSSTATE(3)) if (i2cLate()) return I2C_LATE;
+  I2CM.ADDR.reg = (uint32_t)addr << 1;
+  for (uint8_t i = 0;; i++) {                    // i = 0: the address, then each byte written
+    if (!i2cFlag()) return I2C_LATE;
+    if (I2CM.STATUS.reg & BAD) return I2C_NACK;
+    if (i == nw) break;
+    I2CM.DATA.reg = w[i];
+  }
+  if (!n) return I2C_GOOD;
+  I2CM.ADDR.reg = ((uint32_t)addr << 1) | 1;     // repeated start, read
+  for (uint8_t i = 0; i < n; i++) {
+    if (i) { I2CM.CTRLB.reg = SERCOM_I2CM_CTRLB_CMD(2); if (!i2cSync()) return I2C_LATE; }   // ACK, next byte
+    if (!i2cFlag()) return I2C_LATE;
+    if (!(I2CM.INTFLAG.reg & SERCOM_I2CM_INTFLAG_SB) || (I2CM.STATUS.reg & BAD)) return I2C_NACK;
+    b[i] = (uint8_t)I2CM.DATA.reg;
+  }
+  return I2C_GOOD;
+}
+static bool i2cXfer(uint8_t addr, const uint8_t *w, uint8_t nw, uint8_t *b, uint8_t n) {
+  if (i2c_held && millis() - i2c_hold_ms < 50) return false;
+  i2c_held = false;
+  i2c_t0 = micros();
+  I2cEnd e = i2cRun(addr, w, nw, b, n);
+  if (e != I2C_LATE) {                           // NACK + STOP: ends a read, ignored after a write
+    I2CM.CTRLB.reg = SERCOM_I2CM_CTRLB_ACKACT | SERCOM_I2CM_CTRLB_CMD(3);
+    if (!i2cSync()) e = I2C_LATE;
+  }
+  const uint32_t us = micros() - i2c_t0;
+  if (us > i2c_max_us) i2c_max_us = us;
+  if (e == I2C_LATE) { i2c_timeouts++; i2cReset(); }
+  return e == I2C_GOOD;
+}
+static bool i2cWr(uint8_t addr, uint8_t reg, uint8_t val) { const uint8_t w[2] = {reg, val}; return i2cXfer(addr, w, 2, nullptr, 0); }
+static bool i2cRd(uint8_t addr, uint8_t reg, uint8_t *buf, uint8_t n) { return i2cXfer(addr, &reg, 1, buf, n); }
+
+// The control step's raw IMU data, kept for the log so the sensors are read once per cycle, not twice.
+static uint8_t  ctl_bno[46], ctl_lsm[14];        // registers 0x08.. and 0x20..
+static uint32_t ctl_ms = 0;                      // when they were read
+static bool     ctl_new = false;                 // complete and not logged yet
+// Loop timing: longest gap between radio checks and between control steps, and the slowest part of the loop.
+// Restarted at each run start, printed when the run ends, or by `timing`.
+static Gap gap_rx = {0, 0}, gap_ctl = {0, 0};
+static const char *lap_name = "-";
+static uint32_t lap_us = 0, lap_max = 0;
+static void gapMark(Gap &g, uint32_t t) {
+  t |= 1;                                        // 0 = not started
+  if (g.last && t - g.last > g.max) g.max = t - g.last;
+  g.last = t;
+}
+static void lap(const char *name) {
+  const uint32_t t = micros(), d = t - lap_us;
+  if (d > lap_max) { lap_max = d; lap_name = name; }
+  lap_us = t;
+}
+static void timingReset() { gap_rx = gap_ctl = {0, 0}; lap_max = i2c_max_us = 0; lap_name = "-"; lap_us = micros(); }
+static void timingReport() {
+  outf("# TIMING longest gap: radio %lu us, control %lu us (0 = stab off)",
+       (unsigned long)gap_rx.max, (unsigned long)gap_ctl.max);
+  outf("# TIMING slowest part: %s %lu us; slowest I2C %lu us", lap_name, (unsigned long)lap_max, (unsigned long)i2c_max_us);
+  outf("# TIMING since boot: %lu I2C timeouts, %lu log lines dropped", (unsigned long)i2c_timeouts, (unsigned long)tx_drop);
+}
+static bool     ctl_share = false;               // the control step is reading everything the log wants
+static bool stab_on_flag();
+static bool imuShared() { return cfg.imu_stream && cfg.imu_hz <= 100 && (imu_present & 3) == 3; }
 
 static int16_t le16(const uint8_t *b, int i) { return (int16_t)(b[i] | (b[i + 1] << 8)); }
 
@@ -986,8 +1210,12 @@ static void imuPoll(uint32_t now) {
   static uint32_t last = 0;
   if (!imu_present || !cfg.imu_stream) return;
   uint32_t per = 1000 / cfg.imu_hz;
-  if (now - last < per) return;
-  last = (now - last > 2 * per) ? now : last + per;
+  // While the stabilizer runs, log what it just read. If it has nothing for 30 ms (failed reads), read here.
+  const bool share = stab_on_flag() && ctl_share && now - last < per + 30;
+  if (share ? !ctl_new || now - last + 3 < per : now - last < per) return;
+  if (share) { last = now; now = ctl_ms; }
+  else { last = (now - last > 2 * per) ? now : last + per; ctl_share = false; }
+  ctl_new = false;
 
   char line[256];
   const int cap = sizeof line;
@@ -995,7 +1223,8 @@ static void imuPoll(uint32_t now) {
   uint8_t b[46];
   int16_t v[18];
 
-  bool ok = (imu_present & 1) && i2cRd(BNO_ADDR, 0x08, b, 46);
+  if (share) memcpy(b, ctl_bno, 46);
+  bool ok = share || ((imu_present & 1) && i2cRd(BNO_ADDR, 0x08, b, 46));
   if (imu_present & 1) imuResult(0, ok);
   if (ok) {
     for (int i = 0; i < 3; i++) v[i]      = le16(b, 0 + 2 * i);    // accel   (0x08)
@@ -1017,7 +1246,8 @@ static void imuPoll(uint32_t now) {
     n = appEmpty(line, n, cap, 18);
   }
 
-  ok = (imu_present & 2) && i2cRd(LSM_ADDR, 0x20, b, 14);
+  if (share) memcpy(b, ctl_lsm, 14);
+  ok = share || ((imu_present & 2) && i2cRd(LSM_ADDR, 0x20, b, 14));
   if (imu_present & 2) imuResult(1, ok);
   if (ok) {
     for (int i = 0; i < 7; i++) v[i] = le16(b, 2 * i);             // temp, gx gy gz, ax ay az
@@ -1061,9 +1291,10 @@ static void zStart() {
   const char *why;
   if (isRunning(state)) { out("# ERR already running: send stop"); return; }
   if (!canRun(&why)) { outf("# ERR %s", why); return; }
-  if (!(imu_present & 2)) { out("# ERR Z-hold needs the LSM6DSOX"); return; }
+  if (!(imu_present & 2)) { refuse("# ERR Z-hold needs the LSM6DSOX"); return; }
   if (!zc.start(zprm, zVfac())) {
     outf("# ERR %s", zc.msg); zc.msg = nullptr;
+    noOverride("a height hold needs its sensors");
     outf("# model hover throttle %ld/1000 (mass %ld g, tmax %ld/100 kgf, pack %s %lu mV)", lroundf(zc.uh * 1000),
          lroundf(zprm.mass * 1000), lroundf(zprm.tmax * 100), vpack_valid() ? "read" : "assumed",
          (unsigned long)(vpack_valid() ? lroundf(vpack_v * 1000.0f) : 22400));
@@ -1098,7 +1329,11 @@ static void zTick(uint32_t now) {
   }
   float u = zc.step(a, ok, dt, zVfac());
   escWrite((uint16_t)(1000.0f + 1000.0f * u + 0.5f));
-  if (zc.msg) { outf("# ZHOLD %s: %s", ZP_NAME[zc.phase], zc.msg); zc.msg = nullptr; }
+  if (zc.msg) {
+    outf("# ZHOLD %s: %s", ZP_NAME[zc.phase], zc.msg);
+    if (strstr(zc.msg, "abort") || strstr(zc.msg, "vibration")) noOverride("a height hold needs its sensors");
+    zc.msg = nullptr;
+  }
   if (now - z_last_out >= 20) {                           // 50 Hz telemetry
     z_last_out = now;
     char line[110];
@@ -1682,8 +1917,10 @@ static void stabMount() {                        // same construction as the plo
 }
 // one BNO055 read: world-up and gyro in the sensor frame
 static bool stabRead(float up[3], float g[3]) {
-  uint8_t b[20];
-  if (!(imu_present & 1) || !i2cRd(BNO_ADDR, 0x14, b, 20)) return false;
+  uint8_t *b = ctl_bno + 12;                                             // 0x14..; the log also wants 0x08..0x35
+  const bool all = imuShared() && scfg.lsm;                             // (then the log reads nothing itself)
+  ctl_new = false; ctl_share = all;
+  if (!(imu_present & 1) || !(all ? i2cRd(BNO_ADDR, 0x08, ctl_bno, 46) : i2cRd(BNO_ADDR, 0x14, b, 20))) return false;
   for (int i = 0; i < 3; i++) g[i] = le16(b, 2 * i) / 16.0f;            // dps (0x14)
   float w = le16(b, 12) / 16384.0f, x = le16(b, 14) / 16384.0f,         // quaternion (0x20)
         y = le16(b, 16) / 16384.0f, z = le16(b, 18) / 16384.0f;
@@ -1693,8 +1930,10 @@ static bool stabRead(float up[3], float g[3]) {
   return true;
 }
 static bool stabLsmGyro(float g[3]) {              // LSM6DSOX gyro, sensor frame, dps
-  uint8_t b[6];
-  if (!(imu_present & 2) || !i2cRd(LSM_ADDR, 0x22, b, 6)) return false;
+  uint8_t *b = ctl_lsm + 2;
+  const bool all = ctl_share;
+  if (!(imu_present & 2) || !(all ? i2cRd(LSM_ADDR, 0x20, ctl_lsm, 14) : i2cRd(LSM_ADDR, 0x22, b, 6))) return false;
+  if (all) { ctl_new = true; ctl_ms = millis(); }
   for (int i = 0; i < 3; i++) g[i] = le16(b, 2 * i) * 0.07f;
   return true;
 }
@@ -1740,6 +1979,7 @@ static void torqueService(uint32_t now) {
   const float target = airx::thrustTarget(thr_us, zprm.tmax, zVfac(), zprm.tgam);
   torque_thrust_N = airx::updateThrust(torque_thrust_N, target, dt, torque_cfg.motorTau);
   if (torque_mode != airx::Legacy && stab_on && !torque_shadow && linkSilent(now, 1000)) {
+    noOverride("a lost link always stops the motor");
     torqueTrip("torque controller link timeout"); return;
   }
   if (!torque_zero_on) return;
@@ -1787,9 +2027,9 @@ static void torqueCommand(const char *a1) {
   else if (!strcmp(a1, "live")) {
     if (torque_mode == airx::Legacy) { out("# ERR select torque physics or lookup first"); return; }
     if (!airx::valid(torque_cfg) || !torqueCalibrationOk()) { out("# ERR invalid torque/servo calibration"); return; }
-    if (!torque_bias_ok || torque_bias_lsm != scfg.lsm) { out("# ERR run torque zero for the selected gyro first"); return; }
-    if (torque_mode == airx::Lookup && !torque_table_ready) { out("# ERR load and commit a complete force table first (example is preview-only)"); return; }
-    if (!(imu_present & 1) || (scfg.lsm && !(imu_present & 2))) { out("# ERR required IMU missing"); return; }
+    if (!torque_bias_ok || torque_bias_lsm != scfg.lsm) { refuse("# ERR run torque zero for the selected gyro first"); return; }
+    if (torque_mode == airx::Lookup && !torque_table_ready) { refuse("# ERR load and commit a complete force table first (example is preview-only)"); return; }
+    if (!(imu_present & 1) || (scfg.lsm && !(imu_present & 2))) { refuse("# ERR required IMU missing"); return; }
     torque_shadow = false;
     if (!cfg.hb_ms || cfg.hb_ms > 1000) cfg.hb_ms = 1000;
     out("# torque live selected: outputs only after stab on; independent 1 s deadman active");
@@ -1874,13 +2114,18 @@ static void stabTick(uint32_t now) {
   uint32_t t = micros();
   if (t - s_last_us < 10000) return;             // 100 Hz = the BNO055 fusion rate
   float dt = (t - s_last_us) * 1e-6f;
-  if (dt > 0.05f && torque_mode != airx::Legacy && !torque_shadow) {
+  if (dt > 0.05f && torque_mode != airx::Legacy && !torque_shadow && !overridden(OF_LATE, "control loop late")) {
     torqueTrip("torque control deadline >50 ms"); return;
   }
   if (dt > 0.05f) dt = 0.05f;
   s_last_us = t;
+  gapMark(gap_ctl, t);
   float upS[3], gS[3], u[3], w[3];
   if (!stabRead(upS, gS)) {
+    if (overridden(OF_IMU, "IMU read failed: vanes neutral until it reads again")) {
+      for (int i = 0; i < 4; i++) vane_cmd[i] = 0;
+      return;
+    }
     if (torque_mode != airx::Legacy) {
       if (!torque_shadow) torqueTrip("torque BNO055 read failed");
       else { stabOff("preview BNO055 read failed"); vanesNeutral(nullptr); }
@@ -1893,6 +2138,10 @@ static void stabTick(uint32_t now) {
   float gL[3];
   if (scfg.lsm) {
     if (stabLsmGyro(gL)) for (int i = 0; i < 3; i++) gS[i] = gL[i];
+    else if (torque_mode != airx::Legacy && overridden(OF_IMU, "IMU read failed: vanes neutral until it reads again")) {
+      for (int i = 0; i < 4; i++) vane_cmd[i] = 0;
+      return;
+    }
     else if (torque_mode != airx::Legacy) {
       if (!torque_shadow) torqueTrip("torque LSM6DSOX read failed (no delayed fallback)");
       else { stabOff("preview LSM6DSOX read failed"); vanesNeutral(nullptr); }
@@ -1915,7 +2164,7 @@ static void stabTick(uint32_t now) {
   s_tilt = acosf(u[2] > 1 ? 1 : u[2] < -1 ? -1 : u[2]) * R2D;
   s_roll += w[2] * dt;
   s_gs = stabGain();
-  bool tilted = s_tilt > scfg.tiltmax;
+  bool tilted = s_tilt > scfg.tiltmax && !overridden(OF_TILT, "tilt limit: still steering");
   if (tilted != s_tilted) {
     s_tilted = tilted;
     if (!(fault_mute & FM_STAB)) outf("# STAB %s (tilt %ld deg)", tilted ? "past stilt: vanes neutral" : "back in range", lroundf(s_tilt));
@@ -1929,6 +2178,10 @@ static void stabTick(uint32_t now) {
     if (tilted && !torque_shadow) { torqueTrip("torque tilt limit"); return; }
     const float thrust = torque_shadow ? torque_cfg.previewThrust : torque_thrust_N;
     torque_result = airx::compute(torque_cfg, torque_mode, torque_grid, ex, ey, s_w, thrust, v_lim);
+    if (!torque_result.valid && overridden(OF_MODEL, "torque model out of range: vanes neutral")) {
+      for (int i = 0; i < 4; i++) vane_cmd[i] = 0;
+      return;
+    }
     if (!torque_result.valid) {
       if (!torque_shadow) torqueTrip("torque model invalid/outside thrust calibration");
       else { stabOff("preview model invalid"); vanesNeutral(nullptr); }
@@ -1992,11 +2245,10 @@ static void stabStatus() {
   if (vpack_valid() && !vpack_plausible())
     outf("# STAB note: pack reads %ld/10 V, not a 6S value: gain schedule assumes 22.4 V", lroundf(vpack_v * 10));
 }
-static void stabCommand(const char *a1) {
+static void stabCommand(const char *a1, const char *a2) {
   if (!a1 || !strcmp(a1, "status")) { stabStatus(); return; }
   if (!strcmp(a1, "off")) { if (stab_on) { stabOff("user"); vanesNeutral(nullptr); } else out("# STAB already off"); return; }
   if (!strcmp(a1, "test")) {
-    char *a2 = strtok(nullptr, " \t");
     if (a2 && !strcmp(a2, "stop")) { if (st_on) { st_on = false; out("# STAB test stopped: back to upright"); } return; }
     if (!stab_on) { out("# ERR stab test needs the stabilizer on: stab on"); return; }
     st_on = true; st_t0 = millis();
@@ -2008,14 +2260,14 @@ static void stabCommand(const char *a1) {
     if (torque_mode != airx::Legacy && !torque_shadow &&
         (!torque_bias_ok || torque_bias_lsm != scfg.lsm || !torqueCalibrationOk() || !airx::valid(torque_cfg)
          || (torque_mode == airx::Lookup && !torque_table_ready))) {
-      out("# ERR torque live prerequisites changed: stop, torque zero, check calibration/model"); return;
+      refuse("# ERR torque live prerequisites changed: stop, torque zero, check calibration/model"); return;
     }
-    if (!(imu_present & 1)) { out("# ERR stabilizer needs the BNO055"); return; }
+    if (!(imu_present & 1)) { refuse("# ERR stabilizer needs the BNO055"); return; }
     if (vc_step) { out("# ERR calibrating vanes: vcal cancel first"); return; }
     float upS[3], gS[3], u[3];
     bool ok = false;
     for (int k = 0; k < 3 && !ok; k++) ok = stabRead(upS, gS);
-    if (!ok) { out("# ERR no BNO055 attitude yet (fusion starting?): try again"); return; }
+    if (!ok) { refuse("# ERR no BNO055 attitude yet (fusion starting?): try again"); return; }
     if (!strcmp(a1, "level")) {
       stabMount(); toBody(upS, u);
       float tx = atan2f(u[1], u[2]) * R2D, ty = -atan2f(u[0], u[2]) * R2D;
@@ -2024,7 +2276,7 @@ static void stabCommand(const char *a1) {
       outf("# STAB level trim %ld/10 %ld/10 deg (until reset)", lroundf(tx * 10), lroundf(ty * 10));
       return;
     }
-    if (fabsf(upS[1]) < 0.8f) { out("# ERR vehicle not upright (sensor y is not near vertical): stand it up"); return; }
+    if (fabsf(upS[1]) < 0.8f) { refuse("# ERR vehicle not upright (sensor y is not near vertical): stand it up"); return; }
     s_up = upS[1] > 0 ? 1 : -1;
     stabMount();
     if (!vanes_on) vanesSet(true);
@@ -2090,7 +2342,7 @@ static VL53L0X  tof_dev[2];
 #endif
 
 // Never ping a BNO055: see i2cScan().
-static bool i2cPing(uint8_t addr) { Wire.beginTransmission(addr); return Wire.endTransmission() == 0; }
+static bool i2cPing(uint8_t addr) { return i2cXfer(addr, nullptr, 0, nullptr, 0); }
 // I2C scan: who answers, with the names this build expects
 static void i2cScan(const char *tag) {
   char b[200]; int n = snprintf(b, sizeof b, "# %s I2C:", tag); int cnt = 0;
@@ -2286,7 +2538,7 @@ static void tofTick(uint32_t now) {
     out(line);
   }
 }
-static void tofCommand(const char *a1) {
+static void tofCommand(const char *a1, const char *a2) {
   if (!a1) {
     outf("# TOF1 %s @0x%02X %u mm (status %u), TOF2 %s @0x%02X %u mm (status %u)", tof_present & 1 ? "ok" : "MISSING",
          tof_addr[0], tof_mm[0], tof_st[0], tof_present & 2 ? "ok" : "MISSING", tof_addr[1], tof_mm[1], tof_st[1]);
@@ -2296,7 +2548,6 @@ static void tofCommand(const char *a1) {
     return;
   }
   if (!strcmp(a1, "zero")) {                      // tof zero 1|2|both|clear  (default both)
-    char *a2 = strtok(nullptr, " \t");
     if (a2 && !strcmp(a2, "clear")) { tof_zero[0] = tof_zero[1] = 0; tof_zn[0] = tof_zn[1] = 0; tof_disp.ok = tof_ctl.ok = false; out("# TOF zeros cleared"); return; }
     if (isRunning(state)) { out("# ERR zero on the ground, not during a run"); return; }
     int w = !a2 || !strcmp(a2, "both") ? 3 : atoi(a2) == 1 ? 1 : atoi(a2) == 2 ? 2 : 0;
@@ -2356,8 +2607,8 @@ static void thStart(const char *a1) {
   const char *why;
   if (isRunning(state)) { out("# ERR already running: send stop"); return; }
   if (!canRun(&why)) { outf("# ERR %s", why); return; }
-  if (!tof_present) { out("# ERR ToF hold needs the VL53L0X sensors"); return; }
-  if (!tof_ctl.ok) { out("# ERR no valid ToF height right now"); return; }
+  if (!tof_present) { refuse("# ERR ToF hold needs the VL53L0X sensors"); return; }
+  if (!tof_ctl.ok) { refuse("# ERR no valid ToF height right now"); return; }
   th_tgt = a1 ? strtof(a1, nullptr) : thp.tgt;
   if (th_tgt < 30 || th_tgt > thp.ceil - 50) { outf("# ERR target 30..%ld mm", lroundf(thp.ceil - 50)); return; }
   if (fabsf(tof_ctl.h) > 60) outf("# note: ToF reads %ld mm on the ground: zero the sensors first (tof zero)", lroundf(tof_ctl.h));
@@ -2372,6 +2623,7 @@ static void thStart(const char *a1) {
        lroundf(thp.kp * 100), lroundf(thp.ki * 100), lroundf(thp.kd * 100));
 }
 static void thEnd(const char *why) {
+  if (!strncmp(why, "ABORT", 5)) noOverride("a height hold needs its sensors");
   toIdle();
   th_ph = TH_DONE;
   outf("# THOLD %s", why);
@@ -2632,12 +2884,13 @@ static void latTick(uint32_t now) {
   if (lat_rep >= lat_reps) { lat_on = false; latSummary(); vanesNeutral(nullptr); out("# LAT done"); return; }
   lat_next = millis() + 350;
 }
-static void latCommand(char *a1) {
+static void latCommand(const char *a1, const char *a2) {
   if (!a1) { outf("# LAT fin IMU %s, %s", fin_present ? "present @0x29" : "NOT found (BNO055 with ADR high, then reset)", lat_on ? "running" : "idle"); return; }
   if (!strcmp(a1, "stop")) { if (lat_on) { lat_on = false; vanesNeutral(nullptr); out("# LAT stopped"); } return; }
+  if (!strcmp(a1, "init") && isRunning(state)) { out("# ERR stop first"); return; }
   if (!strcmp(a1, "init")) { finInit(); if (!fin_present) out("# LAT no BNO055 at 0x29"); return; }
   int n = atoi(a1);
-  char *a2 = strtok(nullptr, " \t"), *a3 = strtok(nullptr, " \t");
+  char *a3 = strtok(nullptr, " \t");
   if (n < 1 || n > 4) { out("# ERR lat <vane 1-4> [step deg] [repeats] | lat stop | lat init"); return; }
   if (!fin_present) { out("# ERR no fin IMU at 0x29 (lat init after plugging it in)"); return; }
   if (isRunning(state)) { out("# ERR not during a motor run"); return; }
@@ -2678,14 +2931,14 @@ static void faultList() {
            st(!(fault_mute & FM_V5DIP)), st(!(fault_mute & FM_IMU)), st(!(fault_mute & FM_STAB)), st(!(fault_mute & FM_THOLD)),
            st(!(fault_mute & FM_TOF)), st(cfg.hb_ms != 0), (unsigned long)cfg.hb_ms, st(cfg.lv_mv != 0), (unsigned long)cfg.lv_mv);
   out(b);
+  overrideStatus();
 }
 // fault [on|off <name|all>]   names: v5dip imu stab thold tof link lv   (xdip is the XIAO's own: ignored here)
 // "all" = the warning messages only; link (heartbeat abort) and lv (low pack) must be named.
-static void faultCommand(char *a1) {
+static void faultCommand(const char *a1, const char *n) {
   if (!a1) { faultList(); return; }
   bool on = !strcmp(a1, "on");
   if (!on && strcmp(a1, "off")) { out("# ERR fault [on|off <v5dip|imu|stab|thold|tof|link|lv|all>]"); return; }
-  char *n = strtok(nullptr, " \t");
   if (!n) { out("# ERR fault on|off <name|all>"); return; }
   bool all = !strcmp(n, "all"), hit = all;
   struct { const char *n; uint8_t bit; } M[] = {{"v5dip", FM_V5DIP}, {"imu", FM_IMU}, {"stab", FM_STAB}, {"thold", FM_THOLD}, {"tof", FM_TOF}};
@@ -2739,6 +2992,7 @@ static void printStatus() {
        a1_seen_high ? "" : " (not cycled)", (unsigned long)lroundf(vpack_v * 1000.0f),
        !cfg.vsense ? " (sense OFF)" : vpack_valid() ? "" : " (no sense)", vanes_on ? "on" : "off");
   outf("# fw %s reset %s checks %s", FW_VERSION, reset_cause, SAFETY_CHECKS ? "ON" : "OFF");
+  if (ovr != OVR_OFF) overrideStatus();
   outf("# 5V rail %lu mV (A2)", (unsigned long)v5_mv);
   imuStatus();
   printVaneCal();
@@ -2789,6 +3043,8 @@ static void printHelp() {
   out("# thold [mm]   ToF height hold on throttle (finds hover, then holds); land; thtgt <mm> while holding");
   out("# lat <vane> [step] [reps] | lat stop | lat init   bench: command-to-fin latency with a BNO055 @0x29 on the fin");
   out("# fault [on|off <v5dip|imu|stab|thold|tof|link|lv|all>]   switch warnings / aborts on or off (xdip = XIAO's 5V DIP)");
+  out("# timing [reset]         longest gaps in the loop (also printed after every run)");
+  out("# override <lv|arm|tilt|imu|model|late ...> | off | status   ignore these for ONE run");
   out("#   cfg thkp thki thkd (gains) thmin thmax (throttle clamp) thtgt thrate thceil thstart thfind thff thtime thfa");
   out("#   cfg skp skd ski srkp srkd srki syaw stilt sglpf simax ssign srsign ssched sgyro");
   out("# jog <n|all> <+-us>   nudge raw servo pulse");
@@ -2969,7 +3225,7 @@ static void cmdCfg(char *k, char *v) {
     static const uint16_t div[8] = {4, 10, 20, 45, 100, 200, 400, 800};
     outf("# LSM accel low-pass ODR/%u = %u Hz", div[cfg.lsm_lpf], (unsigned)(3333 / div[cfg.lsm_lpf]));
     return;
-  } else if (!strcmp(k, "vsense")) {
+  } else if (!strcmp(k, "vsense")) {      // the low-pack check is separate: `fault on lv`
     cfg.vsense = (n != 0);
     outf("# pack sense %s", cfg.vsense ? "ON (A3 divider)" : "OFF: A3 ignored, thrust model uses 22.4 V, no LV check");
     return;
@@ -2993,7 +3249,7 @@ static void handleLine(char *line) {
   char *cmd  = strtok(line, " \t");
   if (!cmd) return;
   char *arg1 = strtok(nullptr, " \t");
-  char *arg2 = strtok(nullptr, " \t");
+  char *arg2 = strtok(nullptr, " \t");   // handlers get arg1/arg2; only the 3rd argument on comes from strtok()
 
   if (!strcmp(cmd, "hb")) return;
   if (!strcmp(cmd, "stop") || !strcmp(cmd, "x") || !strcmp(cmd, "s")) { vcalCancel("stop"); stabOff("stop"); lat_on = false; vanesNeutral("stop"); abortRun("user"); return; }
@@ -3078,15 +3334,18 @@ static void handleLine(char *line) {
     return;
   }
   if (!strcmp(cmd, "vcal")) { vcalCommand(arg1); return; }
-  if (!strcmp(cmd, "stab")) { stabCommand(arg1); return; }
-  if (!strcmp(cmd, "tof")) { tofCommand(arg1); return; }
-  if (!strcmp(cmd, "lat")) { latCommand(arg1); return; }
-  if (!strcmp(cmd, "fault") || !strcmp(cmd, "faults")) { faultCommand(arg1); return; }
+  if (!strcmp(cmd, "stab")) { stabCommand(arg1, arg2); return; }
+  if (!strcmp(cmd, "tof")) { tofCommand(arg1, arg2); return; }
+  if (!strcmp(cmd, "lat")) { latCommand(arg1, arg2); return; }
+  if (!strcmp(cmd, "timing")) { if (arg1 && !strcmp(arg1, "reset")) timingReset(); timingReport(); return; }
+  if (!strcmp(cmd, "override")) { overrideCommand(arg1, arg2); return; }
+  if (!strcmp(cmd, "fault") || !strcmp(cmd, "faults")) { faultCommand(arg1, arg2); return; }
   if (!strcmp(cmd, "i2c") || !strcmp(cmd, "scan")) { i2cScan("now"); return; }
   if (!strcmp(cmd, "vane") || !strcmp(cmd, "servo") || !strcmp(cmd, "vaneall") || !strcmp(cmd, "vanetest") || !strcmp(cmd, "jog") ||
       !strcmp(cmd, "tv") || !strcmp(cmd, "vport") || !strcmp(cmd, "vwiggle")) {
-    if (!strcmp(cmd, "tv") && torque_mode != airx::Legacy) {
-      out("# ERR tv trim is legacy-only; torque mode uses SI forces and no manual trim"); return;
+    // only while the torque controller is steering: with it off, the thrust point is plain manual vane control
+    if (!strcmp(cmd, "tv") && torque_mode != airx::Legacy && stab_on) {
+      out("# ERR thrust point not used while the torque controller is on: send stab off"); return;
     }
     vaneCommand(cmd, arg1, arg2);
     return;
@@ -3105,7 +3364,7 @@ static void handleLine(char *line) {
 
 static void pollPort(Stream &s, uint8_t which) {
   LineBuf &lb = rx_buf[which];
-  while (s.available()) {
+  for (int k = 0; k < 256 && s.available(); k++) {   // a flood of input can't hold up the control step
     int c = s.read();
     if (c == 0x03 || c == 0x1B) {            // Ctrl-C / ESC: stop immediately
       last_rx_ms = millis();
@@ -3201,6 +3460,7 @@ void setup() {
 
   Serial.begin(115200);
   Serial1.begin(LINK_BAUD);
+  txInit();
   sd_ok = SD.begin(SDCARD_SS_PIN);       // before the watchdog: can take a while without a card
   pinMode(PIN_BNO_RST, OUTPUT);
   digitalWrite(PIN_BNO_RST, HIGH);
@@ -3221,39 +3481,44 @@ void setup() {
 }
 
 void loop() {
-  wdtFeed();
   uint32_t now = millis();
+  lap_us = micros();
+  gapMark(gap_rx, lap_us);
+  pollPort(Serial, 0);                      // commands first, every pass: nothing below may delay a STOP twice
+  pollPort(Serial1, 1);
+  const uint32_t radio_ms = millis();
+  lap("commands");
 
-  static uint32_t usb_chk_ms = 0;
-  if (now - usb_chk_ms >= 1000) {           // costs 10 ms, so only once a second
-    usb_chk_ms = now;
-    usb_open = (bool)Serial;
+  static bool was_running = false;
+  if (isRunning(state) != was_running) {
+    was_running = !was_running;
+    if (was_running) timingReset(); else timingReport();
   }
 
-  bnoRecover(now);                          // BNO055 dropped, silent or missed at boot: restart it while idle
-
-  pollPort(Serial, 0);
-  pollPort(Serial1, 1);
   updateArmSwitch(now);
   updateVpack(now);
   updateV5(now);
+  overrideTick(now);
 
   if (isRunning(state)) {
-    if (cfg.hb_ms && linkSilent(now, cfg.hb_ms)) {
+    if (cfg.hb_ms && linkSilent(now, cfg.hb_ms)) {                 // a lost link always stops: `override` does not cover it
+      noOverride("a lost link always stops the motor");
       abortRun("link timeout (no hb)");
     }
 #if REQUIRE_ARM_SWITCH
-    else if (!a1_low) {
+    else if (!a1_low && !overridden(OF_ARM, "arm switch")) {
       abortRun("arm switch OFF");
     }
 #endif
     else if (cfg.lv_mv && vpack_valid() && vpack_v * 1000.0f < cfg.lv_mv) {
       if (!lv_since) lv_since = now;
-      else if (now - lv_since > 1000) abortRun("low voltage");
+      else if (now - lv_since > 1000 && !overridden(OF_LV, "low pack")) abortRun("low voltage");
     } else {
       lv_since = 0;
     }
   }
+
+  lap("run checks");
 
   if (state == ST_SWEEP && (int32_t)(now - step_deadline) >= 0) {
     plan_idx++;
@@ -3272,15 +3537,30 @@ void loop() {
   if (state == ST_THOLD) thTick(now);
   latTick(now);
   torqueService(now);
+  lap("throttle");
+  if (!stab_on) gap_ctl.last = 0;
   stabTick(now);                         // before vaneTick: it sets the vane commands
+  lap("control");
   vaneTick(now);
+  lap("vanes");
   imuPoll(now);
+  lap("IMU log");
   tofTick(now);
   hxPoll();
+  lap("height and load cell");
+  bnoRecover(now);                       // BNO055 dropped, silent or missed at boot: restart it while idle
   digitalWrite(PIN_BUZ, (int32_t)(beep_until - now) > 0 ? HIGH : LOW);
 
   if (off_at && (int32_t)(now - off_at) >= 0) goOff();
 
   updateLed(now);
   emitTelemetry(now);
+  static uint32_t usb_chk_ms = 0;
+  if (now - usb_chk_ms >= 100) { usb_chk_ms = now; usb_open = Serial.dtr() || Serial.rts(); }   // `if (Serial)` waits 10 ms
+  txPump();
+  lap("status");
+
+  // Fed only if commands were checked and, with the stabilizer on, the control step is running. Else: reset, motor off.
+  const uint32_t end = millis();
+  if (end - radio_ms < 200 && (!stab_on || micros() - s_last_us < 200000)) wdtFeed();
 }
