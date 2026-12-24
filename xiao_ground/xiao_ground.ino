@@ -25,6 +25,7 @@
 // =============================================================================
 #include <Arduino.h>
 #include <WiFi.h>
+#include <lwip/sockets.h>
 
 // These must match AP_SSID, AP_PASS and TCP_PORT in xiao_bridge.ino
 #define STAND_SSID   "EDF-STAND"
@@ -48,6 +49,7 @@ static bool     hb_on = false;         // the laptop is sending hb
 static bool     got_rx = false;        // this connection has delivered data
 static uint32_t cmd_ms = 0;            // last command sent (not hb)
 static bool     cmd_sent = false;      // ... on this connection
+static bool     tx_bad = false;        // a send did not go through: this connection is finished
 static uint32_t dropped = 0;
 static char     in_b[CMD_MAX + 1], st_b[320];
 static uint16_t in_n = 0, st_n = 0;
@@ -72,9 +74,16 @@ static void gnd(const char *fmt, ...) {
 
 // ------------------------------------------------------------- stand link --
 static uint32_t rxAge(uint32_t now) { return now - rx_ms; }
-static bool fresh(uint32_t now) { return up && got_rx && rxAge(now) < (stand_off ? OFF_MS : FRESH_MS); }
+static bool fresh(uint32_t now) { return up && !tx_bad && got_rx && rxAge(now) < (stand_off ? OFF_MS : FRESH_MS); }
 
-static bool standSend(const char *s) { return up && tcp.write((const uint8_t *)s, strlen(s)) == strlen(s); }
+// Never waits. tcp.write() may wait 10 s per call when the link stalls, and the whole station stood still meanwhile.
+// After a failed or partial send nothing more goes out: standPoll() drops the connection and makes a new one.
+static bool standSend(const char *s) {
+  if (!up || tx_bad) return false;
+  const int n = (int)strlen(s);
+  if (send(tcp.fd(), s, n, MSG_DONTWAIT) != n) tx_bad = true;
+  return !tx_bad;
+}
 
 static void standStop(const char *why) {
   if (standSend("\x03stop\n")) gnd("STOP sent: %s", why);
@@ -105,7 +114,7 @@ static void standPoll(uint32_t now) {
     tcp.stop();
     if (!tcp.connect(STAND_IP, STAND_PORT, 400)) return;
     tcp.setNoDelay(true);
-    up = true; stand_off = true; cmd_sent = got_rx = false; st_n = 0;
+    up = true; stand_off = true; cmd_sent = got_rx = tx_bad = false; st_n = 0;
     rx_ms = millis();
     standSend("cfg hb 1000\n");        // whatever it was before: over this link the timeout is on
     gnd("stand link up, signal %d dBm", (int)WiFi.RSSI());
@@ -129,6 +138,7 @@ static void standPoll(uint32_t now) {
   }
   now = millis();
   if (WiFi.status() != WL_CONNECTED) standDown("Wi-Fi gone");
+  else if (tx_bad) standDown("sending stalled");
   else if (!tcp.connected()) standDown("closed by the stand");
   else if (rxAge(now) > (stand_off ? OFF_MS : DEAD_MS)) standDown("no data");
 }
