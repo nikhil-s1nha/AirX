@@ -370,12 +370,13 @@ class Commission:
             for r in rows:
                 w.writerow([round(r[0] - t0, 3), r[3], r[1]])
         print(f"\n  {len(rows)} samples over {rows[-1][0] - rows[0][0]:.1f} s (saved {out})")
-        verdicts = []
+        verdicts, stats = [], {}
         for name, i in (("X (V2/V4 axis)", 3), ("Y (V1/V3 axis)", 1)):
             v = [r[i] for r in rows]
             mean, sd, mx = st.mean(v), st.pstdev(v), max(abs(x) for x in v)
             outside = sum(abs(x) > 2.0 for x in v) / len(v) * 100
-            ok = mx <= 3.0 and sd <= 0.8
+            ok = mx <= 1.5 and sd <= 0.4
+            stats[name[0]] = dict(sd=sd, worst=mx, ptp=max(v) - min(v))
             verdicts.append(ok)
             print(f"  {name}: mean {mean:+.2f}  sd {sd:.2f}  peak-to-peak {max(v) - min(v):.1f}  worst {mx:.1f} deg  outside +/-2 deg {outside:.0f} %  -> {'PASS' if ok else 'FAIL'}")
         if vrows:
@@ -386,7 +387,8 @@ class Commission:
         if aborted:
             print(f"  ABORTED: {aborted}")
         ok = all(verdicts) and not aborted
-        self.gate(f"hover {seconds:g} s at 0 deg", "PASS" if ok else "FAIL", "within 3 deg and sd <= 0.8 on both axes" if ok else (aborted or "see the numbers above"))
+        self.last_hover = stats
+        self.gate(f"hover {seconds:g} s at 0 deg", "PASS" if ok else "FAIL", "within 1.5 deg and sd <= 0.4 on both axes" if ok else (aborted or "see the numbers above"))
         return ok
 
     def judge(self, row):
@@ -534,6 +536,7 @@ def main():
     ap.add_argument("--p-phase-d", type=float, default=0.05, help="guided mode: D while P is being raised (0 = none)")
     ap.add_argument("--start-p", type=float, default=0.0, help="skip edge-search steps below this P")
     ap.add_argument("--hover", type=float, help="hold upright (0 deg) with the fan on for this many seconds and report how still it stayed")
+    ap.add_argument("--hover-sweep", help="run the hover once per P/D pair and rank them by how still the stand stayed, e.g. 'p5 d0.5, p4 d0.4'")
     ap.add_argument("--hover-x", help="X gains for the hover, e.g. 'p6.75 d0.585'")
     ap.add_argument("--hover-y", help="Y gains for the hover (default: the same as X; Y has not been tuned)")
     ap.add_argument("--sweep", help="run these P/D pairs once each and rank them, e.g. 'p8 d0.9, p10 d1.1'")
@@ -584,6 +587,22 @@ COMMISSIONING   rig: {args.rig}   Hold {', '.join(f'{h:g}' for h in args.holds)}
         return
     try:
         com.preflight()
+        if args.hover_sweep:
+            pairs = [(float(a), float(b)) for a, b in re.findall(r"p\s*([\d.]+)\s*d\s*([\d.]+)", args.hover_sweep.lower())]
+            secs = args.hover or 10.0
+            table = []
+            for k, (kp, kd) in enumerate(pairs):
+                com.last_hover = None
+                com.hover(secs, (kp, kd), (kp, kd))
+                if com.last_hover:
+                    table.append((kp, kd, com.last_hover))
+                if k < len(pairs) - 1:
+                    com.rest()
+            print("\n  hover sweep (X = V2/V4 axis, Y = V1/V3 axis; both use the same P/D here)")
+            print("  P      D      X sd   X worst   Y sd   Y worst")
+            for kp, kd, st_ in sorted(table, key=lambda r: r[2]["X"]["sd"] + r[2]["Y"]["sd"]):
+                print(f"  {kp:<5g} {kd:<6g} {st_['X']['sd']:5.2f}  {st_['X']['worst']:6.2f}   {st_['Y']['sd']:5.2f}  {st_['Y']['worst']:6.2f}")
+            return
         if args.hover:
             def pair(txt, default):
                 m = re.search(r"p\s*([\d.]+)\s*d\s*([\d.]+)", (txt or "").lower())

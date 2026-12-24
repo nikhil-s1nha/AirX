@@ -91,6 +91,7 @@ AirX tuner      port {cfg['port']}
   7  Guided tune       you watch each run and say calm / barely oscillating / wild; it raises P, then D
   8  Sweep             run a list of P/D pairs once each, ranked by how close the hold gets to the target
   9  Hover test        hold upright (0 deg) with the fan on for N seconds and report how still it stayed
+  10 Hover sweep       the hover test for a list of P/D pairs, ranked by how still the stand stayed
   q  Quit""")
         try:
             choice = input("choose: ").strip().lower()
