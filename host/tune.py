@@ -9,6 +9,7 @@ import sys
 
 import auto_tune
 import ab_test
+import commission
 from auto_tune import S
 
 SIM = "--sim" in sys.argv
