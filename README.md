@@ -6,12 +6,12 @@ The [radio flasher for macOS](downloads/AirX-radio-mac.zip), [firmware binaries]
 
 ## What is actually on the stand
 
-As of 23 December 2026. Where another section or file disagrees with this table, this table is right.
+As of 24 December 2026. Where another section or file disagrees with this table, this table is right.
 
 | Item | On the rig | What the code does | What that means |
 |---|---|---|---|
 | Arming switch (A1) | **Not fitted** | Not required by default since stand-3.7.3 (`REQUIRE_ARM_SWITCH 0`) | Nothing physical has to be switched on before a run. Older source and the `mkr-arm` build refuse every run with "arm switch is OFF" |
-| Pack voltage divider (A3) | **Not wired** | Ignored by default since stand-3.7.1 | **Nothing watches the battery.** The thrust model assumes 22.4 V. Use a LiPo alarm on every powered run |
+| Pack voltage divider (A3) | Wired: pack+ → 47k → A3 → 4.7k → GND | Ignored until `cfg vsense 1` | Once on, `status` and the thrust model use the pack reading. **Low voltage still doesn't stop the motor** by default. Use a LiPo alarm on every powered run |
 | 5 V divider, MKR (A2) | **Not wired** | `5V DIP MKR` messages off by default since stand-3.7.1 | Brown-outs aren't measured. The number in `status` and the logs is meaningless |
 | 5 V divider, XIAO (D1) | **Not wired** | `5V DIP XIAO` messages off by default | Same |
 | Radio | XIAO **ESP32-C3** | C3 and C6 both supported | Build for `XIAO_ESP32C3`; C6 images won't run on it |
@@ -330,7 +330,7 @@ Plays the stand_profile_sim curve (8 Dec) on the ESC. Use the panel's **Run prof
 
 Thrust then appears as a second chart.
 
-**Low-voltage stop:** the original sketch aborted below 3.4 V per cell under load. Here that's the general LV check, which is off by default because no divider is fitted. Once it is, turn it on with `cfg vsense 1` and then `cfg lv 20400`.
+**Low-voltage stop:** the original sketch aborted below 3.4 V per cell under load. Here that's the general LV check, which is off by default. The A3 divider is fitted: check it against a meter, then turn it on with `cfg vsense 1` and then `cfg lv 20400`.
 
 ## 5 V rail monitor (brown-out hunting)
 
@@ -733,8 +733,8 @@ At 50 Hz the frame wait alone averages 10 ms (0–20); `vanehz 330` cuts it to ~
 
 ## Fault / warning switches (`fault`, panel: Log card) — stand-2.16
 
-**Voltage checks are off by default** (stand-3.7.1): no pack or 5 V dividers are fitted yet, so nothing watches the battery.
-Use a separate LiPo alarm. Once the dividers are wired and checked against a meter: `cfg vsense 1` and `fault on lv` for the
+**Voltage checks are off by default** (stand-3.7.1), so nothing watches the battery. The pack divider is
+wired, the 5 V dividers are not. Use a separate LiPo alarm. Once a divider is checked against a meter: `cfg vsense 1` and `fault on lv` for the
 pack, `fault on v5dip` and `fault on xdip` for the two 5 V rails. These reset on restart; change the defaults in the code to keep them.
 
 Untick a category in the Log card (or `fault off <name>`) to stop it. Warnings you switch off are remembered in that
