@@ -35,7 +35,7 @@ from auto_tune import S
 
 LADDER = [3.0, 4.5, 6.75, 8.4, 10.0, 12.0]          # P steps for the edge search
 AXES = {"x": ("v4", "X gains (V2/V4 leans)"), "y": ("v1", "Y gains (V1/V3 leans)")}
-CALM = dict(shake=1.0, ring=0.8, hold_sd=0.9, chatter=4.5, sat=0.06)
+CALM = dict(shake=0.55, ring=0.5, hold_sd=0.6, chatter=4.5, sat=0.06)
 
 
 def calm(m):
