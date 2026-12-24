@@ -1846,7 +1846,7 @@ struct StabCfg {
   float rkp = 0.15f, rkd = 0.02f, rki = 0.0f;    // roll (low: tiny roll inertia, see README)
   float yaw = -30.0f;                            // deck yaw about the vehicle axis (deg): from above, IMU +x sits 30 deg from V1 toward V2
   float tiltmax = 40.0f;                         // neutral beyond this tilt (deg)
-  float glpf = 25.0f;                            // gyro low-pass (Hz)
+  float glpf = 20.0f;                            // gyro low-pass (Hz); 20 tested best on the stand with the Wire reads
   float imax = 8.0f;                             // integrator limit (vane deg)
   float sign = 1.0f, rsign = 1.0f;               // flip tilt / roll output if the stand shows it backwards
   bool  sched = true;                            // thrust gain schedule

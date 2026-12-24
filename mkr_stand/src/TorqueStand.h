@@ -5,7 +5,7 @@
 namespace airx {
 enum Mode { Legacy=0,Physics=1,Lookup=2 };
 struct Params {
-  float kpx=.2223f,kdx=.1482f,kpy=1.0f,kdy=.5f,kdz=.005f;
+  float kpx=6.75f,kdx=.585f,kpy=1.0f,kdy=.5f,kdz=.005f;
   float L=.170f,radius=.0215f,rho=1.225f,area=.00105f,slope=2.46f,eta=.9f;
   float vref=47.5f,tref=14.2f,minThrust=.5f,maxThrust=60.0f;
   float angleLimit=40.0f,linearLimit=45.0f,motorTau=.12f,previewThrust=14.2f;

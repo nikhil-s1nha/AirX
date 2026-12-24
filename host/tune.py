@@ -34,7 +34,7 @@ def find_mkr():
     return None
 
 
-cfg = dict(port=S.PORT, hold=S.HOLD, target=S.TARGET, direction=S.DIRECTION, rest=60)
+cfg = dict(port=S.PORT, hold=S.HOLD, target=S.TARGET, direction=S.DIRECTION, rest=60, lpf=20.0, vanehz=0)
 
 
 def ask(prompt, default):
@@ -59,7 +59,7 @@ def run(engine, argv):
 
 def common():
     return [cfg["port"], "--hold", cfg["hold"], "--target", cfg["target"], "--direction", cfg["direction"],
-            "--cooldown", cfg["rest"]]
+            "--cooldown", cfg["rest"]] + (["--vanehz", int(cfg["vanehz"])] if cfg["vanehz"] else [])
 
 
 def pd_flags(value, default):
@@ -78,11 +78,13 @@ def menu():
         print(f"""
 AirX tuner      port {cfg['port']}
                 throttle {cfg['hold']}%   lean {cfg['target']} deg toward {cfg['direction'].upper()}   rest {cfg['rest']:g} s between runs
+                gyro filter {cfg['lpf']:g} Hz   vane rate {cfg['vanehz'] or 'not sent (MKR keeps its own)'}{' Hz' if cfg['vanehz'] else ''}
 
   1  Auto-tune         finds P and D by itself (about 14 spin-ups, ~6 min)
   2  A/B test          compare two P/D sets, ABABA, with rests (about 8 min)
   3  Try my own P/D     type p6.5 or d0.39, press Enter to test
-  4  Change port, throttle or lean
+  4  Change port, throttle, lean, gyro filter or vane rate
+  5  Low-lag preset: vane rate 330 Hz + gyro filter 20 Hz (watch the servos for heat)
   q  Quit""")
         try:
             choice = input("choose: ").strip().lower()
@@ -91,18 +93,20 @@ AirX tuner      port {cfg['port']}
         if choice in ("q", "quit", "exit"):
             return
         if choice == "1":
-            kp, kd = pd_flags(ask("start from", "p5 d0.34"), (5.0, 0.34))
-            run(auto_tune, [x for x in common()] + ["--mode", "autotune", "--start-kp", kp, "--start-kd", kd])
+            kp, kd = pd_flags(ask("start from", "p6.75 d0.585"), (6.75, 0.585))
+            run(auto_tune, [x for x in common()] + ["--mode", "autotune", "--start-kp", kp, "--start-kd", kd,
+                              "--start-lpf", cfg["lpf"]])
         elif choice == "2":
-            a = ask("A", "p7.5 d0.62")
-            b = ask("B", "p6 d0.368")
+            a = ask("A", "p6.75 d0.585")
+            b = ask("B", "p8.4 d0.65")
             order = ask("order", "ABABA")
             rest = ask("rest between runs, seconds", cfg["rest"])
             run(ab_test, [x for x in common()] + ["--a"] + a.split() + ["--b"] + b.split()
-                + ["--pattern", order, "--rest", rest])
+                + ["--pattern", order, "--rest", rest, "--lpf", cfg["lpf"]])
         elif choice == "3":
-            kp, kd = pd_flags(ask("start with", "p6.5 d0.39"), (6.5, 0.39))
-            run(auto_tune, [x for x in common()] + ["--mode", "manual", "--start-kp", kp, "--start-kd", kd])
+            kp, kd = pd_flags(ask("start with", "p6.75 d0.585"), (6.75, 0.585))
+            run(auto_tune, [x for x in common()] + ["--mode", "manual", "--start-kp", kp, "--start-kd", kd,
+                              "--start-lpf", cfg["lpf"]])
         elif choice == "4":
             ports = sorted(glob.glob("/dev/cu.usbmodem*"))
             if ports:
@@ -113,6 +117,11 @@ AirX tuner      port {cfg['port']}
             cfg["target"] = float(ask("lean degrees", cfg["target"]))
             cfg["direction"] = ask("lean toward v1/v2/v3/v4", cfg["direction"]).lower()
             cfg["rest"] = float(ask("rest between runs, seconds", cfg["rest"]))
+            cfg["lpf"] = float(ask("gyro filter Hz (8..25, higher = less lag, more noise)", cfg["lpf"]))
+            cfg["vanehz"] = int(ask("vane rate Hz (50..330; 50 = the default, 330 cuts about 10 ms of lag; 0 = do not send)", cfg["vanehz"]))
+        elif choice == "5":
+            cfg["lpf"], cfg["vanehz"] = 20.0, 330
+            print("  set: gyro filter 20 Hz, vane rate 330 Hz. Feel the servos after the first run: if they are hot or loud, use option 4 to set the vane rate to 50 (0 would not undo it).")
         else:
             print("  type 1, 2, 3, 4 or q")
 
