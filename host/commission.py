@@ -148,7 +148,8 @@ class Commission:
         time.sleep(0.2 if self.rig.sim else 1.5)
         raw = lk.pack_mv
         if not raw:
-            self.gate("pack sensor calibrated", "FAIL", "no reading after cfg vsense 1")
+            lk.send("cfg vsense 0")
+            self.gate("pack sensor calibrated", "FAIL", "no reading after cfg vsense 1; sensing turned back OFF")
             return
         print(f"  the stand reads {raw / 1000:.2f} V (raw)")
         meter = float(ask("measure the pack with a meter and type the volts", f"{raw / 1000:.2f}"))
@@ -158,6 +159,9 @@ class Commission:
         after = (lk.pack_mv or raw) / 1000.0
         ok = abs(after - meter) <= 0.15
         self.pack_ok = ok
+        if not ok:
+            lk.send("cfg vsense 0")           # a wrong reading must not feed the thrust model
+            print("  the reading is still off after calibration: sensing turned back OFF (thrust model uses 22.4 V)")
         self.gate("pack sensor calibrated", "PASS" if ok else "FAIL",
                   f"meter {meter:.2f} V, stand {after:.2f} V (gain {gain:.3f}), {after / a.cells:.2f} V/cell")
         self.notes.append("The pack settings reset at reboot: send `cfg vsense 1` and `cfg gain %.3f` after every boot, "
