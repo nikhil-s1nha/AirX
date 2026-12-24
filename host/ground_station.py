@@ -38,7 +38,13 @@ class Port:
     """USB serial port. Reads block for 50 ms at most; writes never block for long."""
 
     def __init__(self, path):
-        self.path, self.ser, self.fd = path, None, None
+        self.path, self.ser, self.fd, self.sock = path, None, None, None
+        if path.startswith("socket://"):                         # e.g. the tuner's plotter mirror
+            import socket
+            host, _, prt = path[len("socket://"):].partition(":")
+            self.sock = socket.create_connection((host, int(prt or 3333)), timeout=5)
+            self.sock.setblocking(False)
+            return
         if os.name == "nt":
             import serial
             self.ser = serial.Serial(path, 115200, timeout=0.05, write_timeout=0.2)
@@ -59,6 +65,13 @@ class Port:
             raise
 
     def read(self):
+        if self.sock:
+            if not select.select([self.sock], [], [], 0.05)[0]:
+                return b""
+            d = self.sock.recv(4096)
+            if not d:
+                raise OSError("tuner mirror closed")
+            return d
         if self.ser:
             return self.ser.read(max(1, self.ser.in_waiting))
         if not select.select([self.fd], [], [], 0.05)[0]:
@@ -69,6 +82,9 @@ class Port:
         return d
 
     def write(self, data):
+        if self.sock:
+            self.sock.sendall(data)
+            return
         if self.ser:
             self.ser.write(data)
             return
@@ -80,7 +96,7 @@ class Port:
 
     def close(self):
         try:
-            self.ser.close() if self.ser else os.close(self.fd)
+            self.sock.close() if self.sock else self.ser.close() if self.ser else os.close(self.fd)
         except OSError:
             pass
 

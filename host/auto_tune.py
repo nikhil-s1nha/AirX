@@ -168,6 +168,63 @@ class LinkError(RuntimeError):
     pass
 
 
+MIRROR_PORT = int(os.environ.get("AIRX_MIRROR", "4000"))     # 0 turns the plotter mirror off
+
+
+class Mirror:
+    """Local copy of everything the stand sends, so host/ground_station.py can show the plotter while the tuner runs:
+    python3 host/ground_station.py socket://127.0.0.1:4000. Only stop/off/stab off/gnd/status are passed back to the stand."""
+    ALLOWED = {"stop", "off", "stab off", "gnd", "status", "\x03"}
+
+    def __init__(self, link, port):
+        self.link, self.clients = link, []
+        self.srv = socket.socket()
+        self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.srv.bind(("127.0.0.1", port))
+        self.srv.listen(2)
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while self.link.alive:
+            try:
+                c, _ = self.srv.accept()
+            except OSError:
+                return
+            c.settimeout(0.2)
+            self.clients.append(c)
+            threading.Thread(target=self._from_client, args=(c,), daemon=True).start()
+
+    def _from_client(self, c):
+        buf = b""
+        while self.link.alive and c in self.clients:
+            try:
+                d = c.recv(1024)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not d:
+                break
+            buf += d
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                t = line.decode("ascii", "ignore").strip().lower()
+                if t in self.ALLOWED or t == "\x03":
+                    try:
+                        self.link.send(t)
+                    except Exception:             # noqa: BLE001
+                        pass
+        if c in self.clients:
+            self.clients.remove(c)
+
+    def forward(self, data):
+        for c in list(self.clients):
+            try:
+                c.sendall(data)
+            except OSError:
+                self.clients.remove(c)
+
+
 class Link:
     """Line-oriented link to the MKR through the XIAO (socket://host:port) or a serial port."""
 
@@ -183,6 +240,12 @@ class Link:
         self.wlock = threading.Lock()
         self.raw = open(raw_path, "w") if raw_path else None
         self._open()
+        self.mirror = None
+        if MIRROR_PORT:
+            try:
+                self.mirror = Mirror(self, MIRROR_PORT)
+            except OSError as e:
+                print(f"[plotter mirror not started: {e}]")
         threading.Thread(target=self._reader, daemon=True).start()
         threading.Thread(target=self._heartbeat, daemon=True).start()
 
@@ -246,6 +309,8 @@ class Link:
                 return
             if not chunk:
                 continue
+            if self.mirror:
+                self.mirror.forward(chunk)
             buf += chunk
             while b"\n" in buf:
                 raw, buf = buf.split(b"\n", 1)
