@@ -35,7 +35,7 @@ def find_mkr():
     return None
 
 
-cfg = dict(port=S.PORT, hold=S.HOLD, target=S.TARGET, direction=S.DIRECTION, rest=60, lpf=20.0, vanehz=0)
+cfg = dict(port=S.PORT, hold=S.HOLD, target=S.TARGET, direction=S.DIRECTION, rest=60, lpf=20.0, vanehz=0, ff=None)
 
 
 def ask(prompt, default):
@@ -60,7 +60,8 @@ def run(engine, argv):
 
 def common():
     return [cfg["port"], "--hold", cfg["hold"], "--target", cfg["target"], "--direction", cfg["direction"],
-            "--cooldown", cfg["rest"]] + (["--vanehz", int(cfg["vanehz"])] if cfg["vanehz"] else [])
+            "--cooldown", cfg["rest"]] + (["--vanehz", int(cfg["vanehz"])] if cfg["vanehz"] else []) \
+        + (["--ff", cfg["ff"]] if cfg["ff"] is not None else [])
 
 
 def pd_flags(value, default):
@@ -122,6 +123,8 @@ AirX tuner      port {cfg['port']}
             cfg["direction"] = ask("lean toward v1/v2/v3/v4", cfg["direction"]).lower()
             cfg["rest"] = float(ask("rest between runs, seconds", cfg["rest"]))
             cfg["lpf"] = float(ask("gyro filter Hz (8..25, higher = less lag, more noise)", cfg["lpf"]))
+            f = ask("feedforward N.m/rad (needs the new firmware; 0 = off, 2.1 = what the stand's data suggests, - = do not send)", "-" if cfg["ff"] is None else cfg["ff"])
+            cfg["ff"] = None if f.strip() == "-" else float(f)
             cfg["vanehz"] = int(ask("vane rate Hz (50..330; 50 = the default, 330 cuts about 10 ms of lag; 0 = do not send)", cfg["vanehz"]))
         elif choice == "5":
             cfg["lpf"], cfg["vanehz"] = 20.0, 330

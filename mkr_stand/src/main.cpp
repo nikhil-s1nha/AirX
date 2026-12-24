@@ -2178,7 +2178,12 @@ static void stabTick(uint32_t now) {
   if (torque_mode != airx::Legacy) {
     if (tilted && !torque_shadow) { torqueTrip("torque tilt limit"); return; }
     const float thrust = torque_shadow ? torque_cfg.previewThrust : torque_thrust_N;
-    torque_result = airx::compute(torque_cfg, torque_mode, torque_grid, ex, ey, s_w, thrust, v_lim);
+    // Feedforward: a P+D law only holds a lean against the stand's restoring torque by sitting short of it. Adding
+    // kff * commanded_lean is the same as shifting the target the P term sees by (kff/kp) * target.
+    float exf = ex, eyf = ey;
+    if (torque_cfg.kffx > 0 && torque_cfg.kpx > 0.01f) exf = ex - (torque_cfg.kffx / torque_cfg.kpx) * (-sp_ly);
+    if (torque_cfg.kffy > 0 && torque_cfg.kpy > 0.01f) eyf = ey - (torque_cfg.kffy / torque_cfg.kpy) * sp_lx;
+    torque_result = airx::compute(torque_cfg, torque_mode, torque_grid, exf, eyf, s_w, thrust, v_lim);
     if (!torque_result.valid && overridden(OF_MODEL, "torque model out of range: vanes neutral")) {
       for (int i = 0; i < 4; i++) vane_cmd[i] = 0;
       return;

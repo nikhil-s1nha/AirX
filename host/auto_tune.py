@@ -651,6 +651,10 @@ class Rig:
                         (other[1], p["tkdy"] if p.get("xm") else self.orig[other[1]])):
             self.link.cmd(f"cfg {k} {want:g}", rf"^# TPAR {k} {round(want * 1e6)}\b")
         self.link.cmd(f"cfg sglpf {p['sglpf']:g}", rf"gyro \w+ lpf {round(p['sglpf'])} Hz")
+        ff = getattr(a, "ff", None)
+        if ff is not None:                    # feedforward N.m/rad for the tuned axis (0 = off); needs firmware with tkffx/tkffy
+            key = "tkffx" if tuned[0] == "tkpx" else "tkffy"
+            self.link.cmd(f"cfg {key} {ff:g}", rf"^# TPAR {key} {round(ff * 1e6)}\b")
 
     def trial(self, p):
         """Run one leancheck at gains p. Returns (metrics, firmware_result_dict)."""
@@ -1116,6 +1120,7 @@ def main():
     ap.add_argument("--margin", type=float, default=0.3, help="a kd change must beat the cost by this much")
     ap.add_argument("--vlim", type=float, default=S.VANE_LIMIT, help="vane angle limit sent to the stand, deg (max 45)")
     ap.add_argument("--vanehz", type=int, help="set the servo frame rate (e.g. 330) if the servos run cool and quiet")
+    ap.add_argument("--ff", type=float, default=None, help="feedforward N.m/rad on the tuned axis (0 = off); not sent when omitted")
     ap.add_argument("--max-kp", type=float, default=20.0)
     ap.add_argument("--max-kd", type=float, default=3.0)
     ap.add_argument("--lpf-min", type=float, default=8.0)
