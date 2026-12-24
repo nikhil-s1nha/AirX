@@ -165,7 +165,7 @@ static const char PAGE[] = R"HTML(<!doctype html>
 --ok:#3fb950;--warn:#d29922;--bad:#f85149;--acc:#58a6ff}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-main{max-width:860px;margin:0 auto;padding:16px;display:grid;gap:12px}
+main{max-width:860px;margin:0 auto;padding:16px;display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
 header{display:flex;justify-content:space-between;align-items:center;gap:8px}
 h1{font-size:18px;margin:0}
 h2{font-size:13px;margin:0 0 10px;color:var(--mut);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
@@ -174,12 +174,15 @@ h2{font-size:13px;margin:0 0 10px;color:var(--mut);font-weight:600;text-transfor
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px}
 .hero{display:flex;gap:20px;align-items:baseline;flex-wrap:wrap}
 .state{font-size:30px;font-weight:700;min-width:120px}
+.ovr{background:#3d1d1c;color:var(--bad);border:1px solid var(--bad);border-radius:8px;padding:8px 12px;margin-bottom:10px;font-weight:700}
 .s-OFF{color:var(--mut)}.s-IDLE{color:var(--acc)}.s-SWEEP,.s-HOLD,.s-PROFILE,.s-ZHOLD,.s-THOLD{color:var(--warn)}
 .chartwrap{position:relative;margin-top:10px}
 .vanewrap{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start}
 #vsvg{width:380px;max-width:100%;flex:0 0 auto}
-.vctl{flex:1;min-width:260px;display:grid;gap:8px}
-.vs{display:grid;grid-template-columns:92px 1fr 110px;gap:8px;align-items:center;font-size:13px}
+.vctl{flex:1;min-width:260px;display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+#vports,#vc_jog{overflow-x:auto}
+.vs input[type=range]{width:100%;min-width:0;box-sizing:border-box}
+.vs{display:grid;grid-template-columns:92px minmax(0,1fr) 110px;gap:8px;align-items:center;font-size:13px}
 .vs .lab{color:var(--mut)}.vs .val{font-variant-numeric:tabular-nums;text-align:right}
 code{font:12px ui-monospace,Menlo,Consolas,monospace;color:var(--txt)}
 #vcalbox{margin-top:12px;padding:12px;border:1px solid #338ced;border-radius:8px;display:grid;gap:10px}
@@ -279,6 +282,7 @@ input[type=number]{width:90px}input[type=range]{flex:1;min-width:160px;padding:0
 </section>
 
 <section class="card">
+ <div id="ovr" class="ovr" hidden></div>
  <button id="stop" title="Space or Esc">STOP &nbsp;(Space / Esc)</button>
  <div class="row" style="margin-top:10px">
   <button data-c="on">ON (1000 µs, ESC arms)</button>
@@ -290,7 +294,8 @@ input[type=number]{width:90px}input[type=range]{flex:1;min-width:160px;padding:0
   <button id="clrlog">Clear log</button>
  </div>
  <p class="note">STOP drops to 1000 µs (motor stopped, ESC still armed). OFF stops the pulses.
- Automatic stops are OFF: closing this tab or losing Wi-Fi does NOT stop the motor. A sweep ends by itself; a Hold runs until STOP. The ARM plug is the hard kill.</p>
+ Closing or reloading this tab, or losing Wi-Fi, stops the motor; switching to another tab does not. A sweep ends by itself; a Hold runs until STOP.
+ Always have a way to cut motor power by hand.</p>
 </section>
 
 <section class="card">
@@ -578,8 +583,8 @@ input[type=number]{width:90px}input[type=range]{flex:1;min-width:160px;padding:0
  <h2>Log</h2>
  <div class="faults">
   <span class="flab">Warnings</span>
-  <label><input type="checkbox" data-f="v5dip" checked>5 V dips (MKR)</label>
-  <label><input type="checkbox" data-f="xdip" checked>5 V dips (XIAO)</label>
+  <label><input type="checkbox" data-f="v5dip">5 V dips (MKR)</label>
+  <label><input type="checkbox" data-f="xdip">5 V dips (XIAO)</label>
   <label><input type="checkbox" data-f="imu" checked>IMU lost</label>
   <label><input type="checkbox" data-f="stab" checked>stabilizer tilt</label>
   <label><input type="checkbox" data-f="thold" checked>height-hold ceiling</label>
@@ -591,9 +596,11 @@ input[type=number]{width:90px}input[type=range]{flex:1;min-width:160px;padding:0
   <label title="Stops the motor if the panel / Wi-Fi goes quiet for 1 s"><input type="checkbox" data-f="link">link timeout</label>
   <span class="note" id="fstate"></span>
  </div>
+ <p class="note">Command <b>override tilt</b> (or lv, arm, imu, model, late; several at once is fine): the next run, or the one going now, ignores
+ just those faults, once. STOP, OFF, losing Wi-Fi and closing this page always stop the motor. <b>override off</b> cancels it.</p>
  <div id="log"></div>
  <div class="row" style="margin-top:8px">
-  <input id="raw" placeholder="raw command, e.g. cfg hb 1000" style="flex:1">
+  <input id="raw" placeholder="raw command, e.g. override tilt" style="flex:1">
   <button id="rawb">Send</button>
  </div>
 </section>
@@ -612,10 +619,26 @@ function faultHidden(txt) {               // switched-off categories stay out of
   }
   return false;
 }
-function faultsSaved() { try { return JSON.parse(localStorage.getItem('faultsOff') || '[]'); } catch (e) { return []; } }
+// 5 V dips are off until ticked: no 5 V dividers fitted yet (new key, so an older saved list can't turn them on)
+const DIPS = ['v5dip', 'xdip'];
+function faultsSaved() {
+  try {
+    const v = localStorage.getItem('faultsOff2');
+    return v ? JSON.parse(v) : [...new Set([...DIPS, ...JSON.parse(localStorage.getItem('faultsOff') || '[]')])];
+  } catch (e) { return DIPS; }
+}
+function checkOn(n) { return document.querySelector(`.faults input[data-f="${n}"]`).checked; }
 function faultsSave() {
   const off = FAULT_MSGS.filter(n => !document.querySelector(`.faults input[data-f="${n}"]`).checked);
-  try { localStorage.setItem('faultsOff', JSON.stringify(off)); } catch (e) { /* storage blocked: fine */ }
+  try { localStorage.setItem('faultsOff2', JSON.stringify(off)); } catch (e) { /* storage blocked: fine */ }
+}
+function overrideEvent(txt) {              // "# OVERRIDE armed|ACTIVE|off ..." (`override`: the named faults are ignored for one run)
+  const m = txt.match(/^# OVERRIDE (armed|ACTIVE|off):?([^;]*)/), el = $('ovr');
+  if (/^# BOOT/.test(txt)) { el.hidden = true; return; }
+  if (!m) return;
+  el.hidden = m[1] === 'off';
+  el.textContent = m[1] === 'armed' ? `OVERRIDE ARMED for the next run. Ignored faults:${m[2]}`
+                                    : `OVERRIDE ACTIVE for this run. Ignored faults:${m[2]}`;
 }
 function faultEvent(txt) {                 // "# FAULTS v5dip on, imu OFF, ... link on (hb 1000 ms)"
   const m = txt.match(/FAULTS (.*)/); if (!m) return;
@@ -624,7 +647,7 @@ function faultEvent(txt) {                 // "# FAULTS v5dip on, imu OFF, ... l
     if (q[1] !== 'link') continue;   // warnings follow this browser's choice (replayed history may be old)
     const el = document.querySelector(`.faults input[data-f="${q[1]}"]`); if (el) el.checked = q[2] === 'on';
   }
-  $('fstate').textContent = /link on/.test(txt) ? 'link timeout ON: closing this page stops the motor' : '';
+  $('fstate').textContent = /link on/.test(txt) ? '' : 'link timeout off: a dead radio cable will not stop the motor';
 }
 {
   document.querySelectorAll('.faults input[data-f]').forEach(el => el.addEventListener('change', () => {
@@ -640,9 +663,21 @@ function faultEvent(txt) {                 // "# FAULTS v5dip on, imu OFF, ... l
     if (el.checked || !FAULT_RX[el.dataset.f]) return;
     [...$('log').children].forEach(d => { if (FAULT_RX[el.dataset.f].test('# ' + d.textContent.replace(/^\S+\s+/, ''))) d.remove(); });
   }));
-  const off = faultsSaved();                // re-apply the warnings switched off earlier (the boards forget on reset)
-  off.forEach(n => { const el = document.querySelector(`.faults input[data-f="${n}"]`); if (el) el.checked = false; });
-  setTimeout(async () => { for (const n of off) { await send('fault off ' + n); await sleep(120); } send('fault'); }, 1800);
+  // re-apply the warnings switched off earlier (the boards forget on reset)
+  const saved = faultsSaved();
+  FAULT_MSGS.forEach(n => { document.querySelector(`.faults input[data-f="${n}"]`).checked = !saved.includes(n); });
+  setTimeout(syncFaults, 1800);
+}
+async function syncFaults() {              // tell the boards this browser's choices, then read theirs
+    const off = faultsSaved();
+    for (const n of off) { await send('fault off ' + n); await sleep(120); }
+    for (const n of DIPS) if (!off.includes(n)) { await send('fault on ' + n); await sleep(120); }   // off by default on the boards
+    send('fault');
+}
+let resyncT = null;
+function resync() {                        // a board restarted: it forgot everything, so stop showing the old settings
+  clearTimeout(resyncT);
+  resyncT = setTimeout(async () => { await syncFaults(); await send('vcal'); await send('torque status'); }, 1500);
 }
 
 let since = 0, lastOk = 0, mkrAge = -1, running = false, autoStop = false;
@@ -650,10 +685,14 @@ let lastMkrMs = -1, lastXup = -1, lastT = null;
 const fmtV = (mv, mn) => (mv / 1000).toFixed(2) + ' (' + (mn / 1000).toFixed(2) + ')';
 
 async function send(c) {
-  try { await fetch('/api/cmd?c=' + encodeURIComponent(c), {cache: 'no-store'}); }
+  try {
+    const r = await fetch('/api/cmd?c=' + encodeURIComponent(c), {cache: 'no-store'});
+    if (!r.ok) log('not sent (60 characters at most): ' + c, 'bad');
+  }
   catch (e) { log('send failed: ' + c, 'bad'); }
 }
-async function seq(list) { for (const c of list) { await send(c); await sleep(150); } }
+let stops = 0;                             // STOP drops whatever is still queued
+async function seq(list) { const n = stops; for (const c of list) { if (n !== stops) return; await send(c); await sleep(150); } }
 
 function log(s, cls) {
   const d = document.createElement('div');
@@ -667,7 +706,7 @@ function fmtEvent(s) {
   return s.replace(/^# ?/, '');
 }
 function evClass(s) {
-  if (/ABORT|ERR|lost|DIP/.test(s)) return 'bad';
+  if (/ABORT|ERR|lost|DIP|OVERRIDE (armed|ACTIVE|ignored|can.t)/.test(s)) return 'bad';
   if (/DONE|START|^# ON|BOOT/.test(s)) return 'ok';
   if (s.startsWith('>')) return 'me';
   return '';
@@ -676,24 +715,26 @@ function evClass(s) {
 function show(j) {
   mkrAge = j.tage;
   if (j.t) rec(j.t, 'poll');
-  if (j.v && Date.now() - vstate.t > 300) onVane(j.v);
+  // the XIAO repeats the last vane line for ever: only take it while it is as new as the status line
+  const vAge = (j.t || '').split(',')[1] - (j.v || '').split(',')[1];
+  if (j.v && Date.now() - vstate.t > 300 && mkrAge >= 0 && mkrAge < 1500 && vAge > -400 && vAge < 400) onVane(j.v);
   autoStop = !!j.ps;
   if (j.xup !== undefined) {
-    if (lastXup >= 0 && j.xup < lastXup) log('XIAO restarted, reset=' + j.xrst, 'bad');
+    if (lastXup >= 0 && j.xup < lastXup) { log('XIAO restarted, reset=' + j.xrst, 'bad'); resync(); }
     lastXup = j.xup;
-    $('x5').textContent = j.x5 > 1000 ? fmtV(j.x5, j.x5min) : 'no sense';
-    $('x5').className = 'v' + (j.x5 > 1000 && j.x5min < 4500 ? ' low' : '');
+    $('x5').textContent = !checkOn('xdip') ? 'check off' : j.x5 > 1000 ? fmtV(j.x5, j.x5min) : 'no sense';
+    $('x5').className = 'v' + (checkOn('xdip') && j.x5 > 1000 && j.x5min < 4500 ? ' low' : '');
   }
   const p = (j.t || '').split(',');
   let m5 = '', m5min = '';
   if (p.length >= 11) {
     m5 = +p[9]; m5min = j.m5min ? Math.min(j.m5min, +p[10]) : +p[10];
-    $('m5').textContent = m5 > 1000 ? fmtV(m5, m5min) : 'no sense';
-    $('m5').className = 'v' + (m5 > 1000 && m5min < 4500 ? ' low' : '');
+    $('m5').textContent = !checkOn('v5dip') ? 'check off' : m5 > 1000 ? fmtV(m5, m5min) : 'no sense';
+    $('m5').className = 'v' + (checkOn('v5dip') && m5 > 1000 && m5min < 4500 ? ' low' : '');
   }
   if (p.length >= 9) {
     const ms = +p[1];
-    if (lastMkrMs >= 0 && ms + 500 < lastMkrMs) log('MKR restarted (see its BOOT line for the reason)', 'bad');
+    if (lastMkrMs >= 0 && ms + 500 < lastMkrMs) { log('MKR restarted (see its BOOT line for the reason)', 'bad'); resync(); }
     lastMkrMs = ms;
   }
   if (p.length < 9) return;
@@ -702,7 +743,7 @@ function show(j) {
   $('us').textContent = us; $('pct').textContent = (us / 200).toFixed(2);
   $('bar').style.width = Math.max(0, Math.min(100, (us - 1000) / 10)) + '%';
   $('step').textContent = n > 0 ? step + ' / ' + n : '—';
-  $('vb').textContent = mv > 5000 ? (mv / 1000).toFixed(2) + ' V' : 'no sense';
+  $('vb').textContent = !checkOn('lv') ? 'check off' : mv > 5000 ? (mv / 1000).toFixed(2) + ' V' : 'no sense';
   $('arm').textContent = arm === '1' ? 'ON' : 'OFF';
   $('duty').textContent = duty + ' %';
   running = (st === 'SWEEP' || st === 'HOLD' || st === 'PROFILE' || st === 'ZHOLD' || st === 'THOLD');
@@ -712,7 +753,8 @@ function linkPill() {
   const el = $('link');
   if (Date.now() - lastOk > 1500) { el.textContent = 'XIAO not reachable'; el.className = 'pill bad'; }
   else if (mkrAge < 0 || mkrAge > 1500) { el.textContent = 'XIAO ok · MKR silent'; el.className = 'pill warn'; }
-  else { el.textContent = 'MKR live'; el.className = 'pill ok'; }
+  else { el.textContent = 'MKR live'; el.className = 'pill ok'; return; }
+  $('state').textContent = 'NO DATA'; $('state').className = 'state s-OFF';   // the numbers below are the last ones received
 }
 
 async function poll() {
@@ -732,6 +774,7 @@ async function poll() {
       vcalEvent(txt);
       latEvent(txt);
       faultEvent(txt);
+      overrideEvent(txt);
       if (!faultHidden(txt)) log(fmtEvent(txt), evClass(txt));
     }
     if (dirty) drawProfile();
@@ -792,7 +835,8 @@ function profEvent(txt) {
   if ((m = txt.match(/PROFILE START scale (\d+)\/100/))) { prof = []; profScale = m[1] / 100; $('pstat').textContent = 'starting'; drawProfile(); }
   else if ((m = txt.match(/PROFILE in (\d)/))) $('pstat').textContent = 'starting in ' + m[1];
   else if (/PROFILE DONE/.test(txt)) $('pstat').textContent = 'done: ' + prof.length + ' samples';
-  else if (/ABORT/.test(txt) && prof.length && $('pstat').textContent.startsWith('running')) $('pstat').textContent = 'aborted at ' + prof[prof.length - 1].t.toFixed(1) + ' s';
+  else if (/ABORT/.test(txt) && /^(running|starting)/.test($('pstat').textContent)) $('pstat').textContent = prof.length ? 'aborted at ' + prof[prof.length - 1].t.toFixed(1) + ' s' : 'aborted before the start';
+  if (/^# ABORT/.test(txt) && !/^(idle|done|stopped)/.test($('zstat').textContent)) $('zstat').textContent = 'stopped: ' + txt.replace(/^# ABORT /, '');
 }
 function hover(wrapId, svgId, xhId, tipId, fmt, rowsFn) {
   const wrap = $(wrapId), tip = $(tipId);
@@ -835,12 +879,13 @@ drawProfile();
 // ---- vanes: duct drawing + controls ----
 // Seen down the nose: +x_B to the right (V1), +y_B up (V2), V3 left, V4 down. A vane is a flat
 // plate hinged on its radial axis; drawn as its projection, so it opens up as it deflects.
-const VANES = [{n: 1, pin: 'D4', ang: 0}, {n: 2, pin: 'D5', ang: 90}, {n: 3, pin: 'D2', ang: 180}, {n: 4, pin: 'D3', ang: 270}];
+const VANES = [{n: 1, pin: 'D3', ang: 0}, {n: 2, pin: 'D4', ang: 90}, {n: 3, pin: 'D2', ang: 180}, {n: 4, pin: 'D5', ang: 270}];
 const vstate = {d: [0, 0, 0, 0], us: [0, 0, 0, 0], mode: 'OFF', t: 0, ports: ''};
 // thrust point (vane degrees): side force on the vehicle along body x / y, plus roll trim
 const tvs = {x: 0, y: 0, r: 0, drag: false, lastSend: 0, pend: null};
 const TV_R = 104;                         // drawing radius (px) that corresponds to vlim
 const vdrag = [false, false, false, false];
+const onStop = [() => { clearTimeout(tvs.pend); tvs.pend = null; tvs.drag = false; }];   // nothing queued may move a vane after STOP
 function drawVanes() {
   const C = 150, R0 = 24, R1 = 112, chord = 34;
   let g = `<circle cx="${C}" cy="${C}" r="122" fill="none" stroke="#2a2f3a" stroke-width="14"/>
@@ -875,19 +920,26 @@ function drawVanes() {
               : T(0, 14, ax, `${name} <tspan fill="${col}">${deg}</tspan>`) + T(16, 12, '#8b93a3', `${us} · ${vpin(i)}`);
   });
   $('vsvg').innerHTML = g + L + tvLayer(C);
-  $('tv_read').textContent = vstate.mode === 'TV' || tvs.drag
+  const why = tvBlocked();
+  $('tv_read').style.color = why ? 'var(--warn)' : '';
+  $('vsvg').style.cursor = why ? 'not-allowed' : '';
+  $('tv_roll').disabled = $('tv_zero').disabled = !!why;
+  const busy = vstate.mode === 'STAB' || vstate.mode in VC_TEXT;     // the stabilizer or the wizard is moving the vanes
+  VANES.forEach(V => { $('vsl' + V.n).disabled = busy; });
+  ['v_sweep', 'v_steps', 'v_zero', 'vc_start'].forEach(id => { $(id).disabled = busy; });
+  $('tv_read').textContent = why ? why : vstate.mode === 'TV' || vstate.mode === 'STAB' || tvs.drag
     ? `x ${tvs.x >= 0 ? '+' : ''}${tvs.x.toFixed(1)}°  y ${tvs.y >= 0 ? '+' : ''}${tvs.y.toFixed(1)}°  (${Math.hypot(tvs.x, tvs.y).toFixed(1)}° at ${(Math.atan2(tvs.y, tvs.x) * 180 / Math.PI).toFixed(0)}°)`
     : 'centre';
   VANES.forEach((V, i) => {
     $('vsv' + V.n).textContent = (vstate.d[i] >= 0 ? '+' : '') + vstate.d[i].toFixed(1) + '° · ' + (vstate.us[i] || '—') + ' µs';
     if (!vdrag[i] && vstate.mode !== 'OFF') $('vsl' + V.n).value = vstate.d[i];
   });
-  $('vstat').textContent = vstate.mode === 'OFF' ? 'vanes off (no vane data)' : 'mode: ' + vstate.mode.toLowerCase();
+  $('vstat').textContent = vstate.mode === 'OFF' ? 'vanes off' : 'mode: ' + vstate.mode.toLowerCase();
 }
 function vpin(i) { return vstate.ports.length === 4 ? 'D' + vstate.ports[i] : VANES[i].pin; }
 function lim() { return vstate.lim || 22; }
 function tvLayer(C) {                     // dot + arrow: where the side force points
-  const k = TV_R / lim(), X = C + tvs.x * k, Y = C - tvs.y * k, live = vstate.mode === 'TV' || tvs.drag;
+  const k = TV_R / lim(), X = C + tvs.x * k, Y = C - tvs.y * k, live = vstate.mode === 'TV' || (vstate.mode === 'STAB' && (tvs.x || tvs.y)) || tvs.drag;
   let g = `<circle cx="${C}" cy="${C}" r="${TV_R}" fill="none" stroke="#3a4456" stroke-dasharray="2 4"/>`;
   if (live && Math.hypot(X - C, Y - C) > 3) {
     const ang = Math.atan2(Y - C, X - C), hx = X - 10 * Math.cos(ang), hy = Y - 10 * Math.sin(ang);
@@ -900,12 +952,19 @@ function tvLayer(C) {                     // dot + arrow: where the side force p
           <polygon points="${ax},${ay} ${hx + 5 * Math.sin(an)},${hy - 5 * Math.cos(an)} ${hx - 5 * Math.sin(an)},${hy + 5 * Math.cos(an)}" fill="#3ecf8e"/>`;
   }
   g += `<circle cx="${X}" cy="${Y}" r="10" fill="${live ? '#f2c94c' : 'none'}" fill-opacity="${live ? 0.25 : 0}" stroke="${live ? '#f2c94c' : '#8b93a3'}" stroke-width="2"/>`;
-  if (!live) g += `<text x="${C}" y="${C + 26}" text-anchor="middle" font-size="9" fill="#8b93a3">drag</text>`;
+  if (!live) g += `<text x="${C}" y="${C + 26}" text-anchor="middle" font-size="9" fill="#8b93a3">${tvBlocked() ? '' : 'drag'}</text>`;
   return g;
 }
 function tvSend() {                       // at most 10 commands/s while dragging, last one always sent
   const fire = () => { tvs.lastSend = Date.now(); tvs.pend = null; send(`tv ${tvs.x.toFixed(1)} ${tvs.y.toFixed(1)} ${tvs.r.toFixed(1)}`); };
   if (Date.now() - tvs.lastSend > 100) fire(); else if (!tvs.pend) tvs.pend = setTimeout(fire, 100);
+}
+function tvBlocked() {                    // why the thrust point can't be dragged right now ('' = it can)
+  if (mkrAge < 0 || mkrAge > 1500 || Date.now() - lastOk > 1500) return 'no data from the MKR';
+  if (vstate.mode === 'OFF' || Date.now() - vstate.t > 1500) return 'vanes are off: press Vanes on';
+  if (vstate.mode in VC_TEXT) return 'calibrating the servos';
+  if (vstate.mode === 'STAB' && tcLast && tcLast.mode) return 'not used while the torque controller is on: press Stabilizer off';
+  return '';
 }
 function tvPoint(e) {                     // pointer position in drawing units
   const svg = $('vsvg'), pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
@@ -921,14 +980,14 @@ function tvFromEvent(e) {
 {
   const svg = $('vsvg');
   svg.addEventListener('pointerdown', e => {
-    if (vstate.mode in VC_TEXT || vstate.mode === 'OFF') return;
+    if (tvBlocked()) return;
     const q = tvPoint(e); if (Math.hypot(q.x - 150, q.y - 150) > TV_R + 2) return;   // a click on a label must not move the vanes
     tvs.drag = true; svg.setPointerCapture(e.pointerId); tvFromEvent(e);
   });
   svg.addEventListener('pointermove', e => { if (tvs.drag) tvFromEvent(e); });
   const end = () => { if (!tvs.drag) return; tvs.drag = false; if ($('tv_spring').checked) { tvs.x = tvs.y = 0; tvSend(); } };
   svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end);
-  svg.addEventListener('dblclick', () => { tvs.x = tvs.y = 0; tvSend(); });
+  svg.addEventListener('dblclick', () => { if (tvBlocked()) return; tvs.x = tvs.y = 0; tvSend(); });
   $('tv_zero').onclick = () => { tvs.x = tvs.y = tvs.r = 0; $('tv_roll').value = 0; $('tv_rollv').textContent = '0.0°'; tvSend(); };
   $('tv_roll').addEventListener('input', () => { tvs.r = +$('tv_roll').value; $('tv_rollv').textContent = tvs.r.toFixed(1) + '°'; tvSend(); });
   // servo setup table: pin, zero, +45 / -45 pulses, direction, invert, test
@@ -963,23 +1022,27 @@ function tvFromEvent(e) {
   };
   setTimeout(() => send('vcal'), 1500);    // fill the table once the MKR is reachable
 }
+function setPorts(ports) {                // port map: V1..V4 pin digits, e.g. 3425 (vane lines, and the VCAL line at page load)
+  if (ports === vstate.ports || !/^[2-5]{4}$/.test(ports)) return;
+  vstate.ports = ports;
+  VANES.forEach((V, i) => {
+    $('vps' + V.n).value = vpin(i);
+    $('vslab' + V.n).textContent = `V${V.n} (${vpin(i)})`;
+    const j = $('vjl' + V.n); if (j) j.textContent = `V${V.n} (${vpin(i)})`;
+  });
+}
 function onVane(line) {
   const p = line.split(','); if (p.length < 11) return;
+  const was = vstate.mode;
   vstate.mode = p[2]; vstate.d = [3, 4, 5, 6].map(k => p[k] / 10); vstate.us = [7, 8, 9, 10].map(k => +p[k]); vstate.t = Date.now();
   if (p.length >= 12 && +p[11] !== vstate.lim) {      // operating limit (cfg vlim) -> slider range
     vstate.lim = +p[11];
     VANES.forEach(V => { const el = $('vsl' + V.n); el.min = -vstate.lim; el.max = vstate.lim; });
     $('tv_roll').min = -vstate.lim; $('tv_roll').max = vstate.lim;
   }
-  if (p.length >= 13 && p[12] !== vstate.ports) {     // port map: V1..V4 pin digits, e.g. 4523
-    vstate.ports = p[12];
-    VANES.forEach((V, i) => {
-      $('vps' + V.n).value = vpin(i);
-      $('vslab' + V.n).textContent = `V${V.n} (${vpin(i)})`;
-      const j = $('vjl' + V.n); if (j) j.textContent = `V${V.n} (${vpin(i)})`;
-    });
-  }
-  if (p[2] !== 'TV' && !tvs.drag && (tvs.x || tvs.y || tvs.r) && p[2] !== 'OFF') {   // something else took the vanes
+  if (p.length >= 13) setPorts(p[12]);
+  // with the stabilizer on the thrust point is a trim on top, so keep it; turning the stabilizer on clears it on the board
+  if (p[2] !== 'TV' && !(p[2] === 'STAB' && was === 'STAB') && !tvs.drag && (tvs.x || tvs.y || tvs.r) && p[2] !== 'OFF') {   // something else took the vanes
     tvs.x = tvs.y = tvs.r = 0; $('tv_roll').value = 0; $('tv_rollv').textContent = '0.0°';
   }
   vcalShow();
@@ -994,8 +1057,7 @@ let vcShown = '';
 function vcalShow() {
   const m = vstate.mode, on = m in VC_TEXT;
   $('vcalbox').hidden = !on;
-  VANES.forEach((V, i) => { $('vsl' + V.n).disabled = on; const u = $('vju' + V.n); if (u) u.textContent = vstate.us[i] + ' µs'; });
-  ['v_sweep', 'v_steps', 'v_zero', 'vc_start', 'tv_zero', 'tv_roll'].forEach(id => { $(id).disabled = on; });
+  VANES.forEach((V, i) => { const u = $('vju' + V.n); if (u) u.textContent = vstate.us[i] + ' µs'; });
   if (on && vcShown !== m) { vcShown = m; $('vc_banner').innerHTML = 'Step ' + VC_TEXT[m][0] + ': ' + VC_TEXT[m][1]; $('vc_back').disabled = m === 'CAL0'; }
   if (!on) vcShown = '';
 }
@@ -1004,6 +1066,7 @@ const vcfg = {cal: [null, null, null, null]};
 function vcfgFrom(txt) {
   const i = txt.indexOf('{'); if (i < 0 || !/VCAL(-NOW)? \{/.test(txt)) return;
   let j; try { j = JSON.parse(txt.slice(i)); } catch (e) { return; }
+  if (j.port) setPorts(j.port.map(q => q[1]).join(''));
   for (let k = 0; k < 4; k++) {
     const c = vcfg.cal[k] = {z: j.z[k], p: j.p[k], m: j.m[k]};
     const set = (id, v) => { const el = $(id); if (el && document.activeElement !== el) el.value = v; };
@@ -1013,7 +1076,7 @@ function vcfgFrom(txt) {
 }
 function shiftZero(n, d) {               // move zero, +45 and -45 together (keeps the 45° spans)
   const c = vcfg.cal[n - 1]; if (!c || !Number.isFinite(d) || !d) return;
-  seq(['cfg vz' + n + ' ' + (c.z + d), 'cfg vp' + n + ' ' + (c.p + d), 'cfg vm' + n + ' ' + (c.m + d)]);
+  seq(['cfg vz' + n + ' ' + (c.z + d), 'cfg vp' + n + ' ' + (c.p + d), 'cfg vm' + n + ' ' + (c.m + d), 'vcal']);   // read back: during a run the MKR refuses these
   c.z += d; c.p += d; c.m += d;           // optimistic, the MKR's VCAL-NOW confirms
 }
 function vcalEvent(txt) {               // "# VCAL {...}" when the wizard finishes
@@ -1053,6 +1116,7 @@ function vcalEvent(txt) {               // "# VCAL {...}" when the wizard finish
     const el = $('vsl' + V.n);
     el.addEventListener('pointerdown', () => { vdrag[i] = true; });
     el.addEventListener('pointerup', () => { vdrag[i] = false; });
+    onStop.push(() => { clearTimeout(pend[i]); pend[i] = null; vdrag[i] = false; });
     const fire = () => { lastSend[i] = Date.now(); pend[i] = null; send('vane ' + V.n + ' ' + el.value); };
     el.addEventListener('input', () => {                 // at most 10 commands/s per vane while dragging
       if (Date.now() - lastSend[i] > 100) fire(); else if (!pend[i]) pend[i] = setTimeout(fire, 100);
@@ -1279,7 +1343,7 @@ function drawStab() {
   setInterval(drawStab, 50);
 }
 
-function stop() { cancelTorqueSequence(); send('stop'); }
+function stop() { stops++; onStop.forEach(f => f()); cancelTorqueSequence(); send('stop'); }
 
 // ---- full log: every line the page receives (stream; status poll only while the stream is down) ----
 const LOG_MAX = 250000;
@@ -1402,14 +1466,16 @@ const tcDefs=[
  ['tforce','Mechanical/force sign',-1,-1,1,2]];
 let tcEpoch=0,tcBusy=false,tcWaiters=[],tcLast=null;
 function cancelTorqueSequence(){tcEpoch++;for(const w of tcWaiters){clearTimeout(w.timer);w.reject(Error('Cancelled'));}tcWaiters=[];}
+function tcShow(){if(!tcLast)return;
+  tcNote(`Controller: ${['legacy','physics','lookup'][tcLast.mode]} · ${tcLast.on?'ON':'OFF'} · ${tcLast.preview?'PREVIEW':'LIVE selected'} · gyro ${tcLast.bias?'zeroed':'not zeroed'} · lookup ${tcLast.ready?'loaded':'example only'}${tcLast.zero?' · zeroing…':''}`);
+  if(!tcLast.on){$('tc_values').textContent='Controller OFF. No active torque/vane correction commands.';$('tc_vanes').innerHTML='';}}
 function tcNote(s){$('tc_state').textContent=s;}
 function torqueEvent(line){
  if(line.startsWith('# ERR'))for(const w of [...tcWaiters]){clearTimeout(w.timer);w.reject(Error(line));tcWaiters=tcWaiters.filter(x=>x!==w);}
  for(const w of [...tcWaiters])if(w.match(line)){clearTimeout(w.timer);w.resolve(line);tcWaiters=tcWaiters.filter(x=>x!==w);}
  if(line.startsWith('# TPAR ')){const p=line.split(' '),el=$('tc_'+p[2]);if(el)el.value=(+p[3]/1e6).toString();}
- if(line.startsWith('# TCFG ')){const p=line.split(' ');tcLast={mode:+p[2],preview:+p[3],ready:+p[4],bias:+p[5],zero:+p[6],on:+p[7]};
-  tcNote(`Controller: ${['legacy','physics','lookup'][tcLast.mode]} · ${tcLast.on?'ON':'OFF'} · ${tcLast.preview?'PREVIEW':'LIVE selected'} · gyro ${tcLast.bias?'zeroed':'not zeroed'} · lookup ${tcLast.ready?'loaded':'example only'}${tcLast.zero?' · zeroing…':''}`);
-  if(!tcLast.on)$('tc_values').textContent='Controller OFF. No active torque/vane correction commands.';}
+ if(line.startsWith('# TCFG ')){const p=line.split(' ');tcLast={mode:+p[2],preview:+p[3],ready:+p[4],bias:+p[5],zero:+p[6],on:+p[7]};tcShow();}
+ if(tcLast&&/^# STAB (ON|off)/.test(line)){tcLast.on=line.startsWith('# STAB ON')?1:0;tcShow();}   // `stab on|off` sends no TCFG line
  if(line.startsWith('B,')){const p=line.split(',');if(p.length<17)return;
   $('tc_values').textContent=`${+p[3]?'PREVIEW / no vane correction output':'LIVE'} · modeled thrust ${(p[4]/1000).toFixed(2)} N · requested torque [${p.slice(5,8).map(v=>(v/1e6).toFixed(4)).join(', ')}] N·m · allocation ${(p[16]/1000).toFixed(3)}`;
   $('tc_vanes').innerHTML=[0,1,2,3].map(i=>`<tr><td>V${i+1}</td><td>${(p[8+i]/1000).toFixed(3)}</td><td>${(p[12+i]/1000).toFixed(2)}</td><td>${vstate.us?.[i]??'—'}</td></tr>`).join('');
@@ -1421,9 +1487,9 @@ async function tcSend(command,match,timeout=2500){
  try{const response=await fetch('/api/cmd?c='+encodeURIComponent(command),{cache:'no-store'});if(!response.ok)throw Error('Command HTTP '+response.status);return await ack;}
  catch(e){clearTimeout(waiter.timer);tcWaiters=tcWaiters.filter(w=>w!==waiter);ack.catch(()=>{});throw e;}
 }
-async function tcJob(job){if(tcBusy){tcNote('Wait for the current operation or press STOP.');return;}tcBusy=true;const epoch=tcEpoch;
- const step=async(c,m,t)=>{if(epoch!==tcEpoch)throw Error('Cancelled');const v=await tcSend(c,m,t);if(epoch!==tcEpoch)throw Error('Cancelled');return v;};
- try{await job(step);}catch(e){tcNote(e.message);if(epoch===tcEpoch)send('stab off');}finally{tcBusy=false;}}
+async function tcJob(job){if(tcBusy){tcNote('Wait for the current operation or press STOP.');return;}tcBusy=true;const epoch=tcEpoch;let changed=false;   // only a job that changed something may switch the stabilizer off when it fails
+ const step=async(c,m,t)=>{if(epoch!==tcEpoch)throw Error('Cancelled');if(c!=='torque status')changed=true;const v=await tcSend(c,m,t);if(epoch!==tcEpoch)throw Error('Cancelled');return v;};
+ try{await job(step);}catch(e){tcNote(e.message);if(changed&&epoch===tcEpoch)send('stab off');}finally{tcBusy=false;}}
 const tcCfg=()=>Object.fromEntries(tcDefs.map(([k])=>[k,+$('tc_'+k).value]));
 function tcValidate(values){for(const[k,,def,lo,hi]of tcDefs){const v=values[k];if(!Number.isFinite(v)||v<lo||v>hi)throw Error(k+' out of range');}
  if(![-1,1].includes(values.tforce)||values.tlimit>values.tlinear||values.ttmin>=values.ttmax||values.tpreview<values.ttmin||values.tpreview>values.ttmax)throw Error('Inconsistent force sign, angles or thrust interval');}
@@ -1477,10 +1543,28 @@ $('rawb').onclick = sendRaw;
 $('raw').onkeydown = e => { if (e.key === 'Enter') sendRaw(); };
 
 document.addEventListener('keydown', e => {
-  const typing = e.target.tagName === 'INPUT' && e.target.type !== 'range' && e.target.type !== 'checkbox';
+  const typing = (e.target.tagName === 'TEXTAREA' && !e.target.readOnly) || (e.target.tagName === 'INPUT' && e.target.type !== 'range' && e.target.type !== 'checkbox');
   if (e.key === 'Escape' || (e.key === ' ' && !typing)) { e.preventDefault(); stop(); }
 });
-document.addEventListener('visibilitychange', () => { if (autoStop && document.hidden && running) stop(); });
+// Switching tabs keeps the motor running; losing Wi-Fi, closing or reloading the page stops it. Browsers slow a hidden
+// page's timers to 1 s or worse, too slow for the XIAO's 0.8 s limit, so while hidden a worker (not slowed) sends the
+// heartbeat. While visible only poll() does: a page that hangs in front of you still stops the motor.
+let bgBeat = null;
+try {
+  bgBeat = new Worker(URL.createObjectURL(new Blob([`let until = 0, busy = false;
+    onmessage = e => { until = e.data; beat(); };
+    async function beat() {
+      if (busy || Date.now() > until) return;
+      busy = true;
+      const c = new AbortController(), t = setTimeout(() => c.abort(), 600);
+      try { await fetch('${location.origin}/api/hb', {cache: 'no-store', signal: c.signal}); } catch (e) {}
+      clearTimeout(t); busy = false;
+    }
+    setInterval(beat, 200);`], {type: 'text/javascript'})));
+} catch (e) { /* no worker: a hidden page then stops the motor after 0.8 s */ }
+function beatNow() { if (bgBeat) bgBeat.postMessage(document.hidden ? 8.64e15 : Date.now() + 1500); }   // overlap while poll() picks up again
+document.addEventListener('visibilitychange', beatNow);
+if (document.hidden) beatNow();
 window.addEventListener('pagehide', () => { if (autoStop) navigator.sendBeacon('/api/cmd?c=stop'); });
 </script></body></html>
 )HTML";
@@ -2474,7 +2558,7 @@ static void xiaoEvent(const char *line) {
   sseLine(line);
 }
 
-static bool x_dip_on = true;                 // `fault off xdip` (or all) stops the XIAO's 5V DIP line
+static bool x_dip_on = false;                // no 5 V divider fitted yet. `fault off xdip` (or all) stops the XIAO's 5V DIP line
 static void sampleV5() {
   static uint32_t last_us = 0, last_dip_ms = 0;
   uint32_t t = micros();
@@ -2645,6 +2729,7 @@ static bool wifiInit() {
   web.on("/", HTTP_GET, handleRoot);
   web.on("/api/status", HTTP_GET, handleStatus);
   web.on("/plot", HTTP_GET, []() { sendPage(PLOT_PAGE, sizeof(PLOT_PAGE) - 1, "plot"); });
+  web.on("/api/hb", []() { web_poll_ms = millis(); web_seen = true; web.send(200, "text/plain", "ok"); });   // hidden panel
   web.on("/api/cmd", handleCmd);                            // GET, or POST from sendBeacon
   web.onNotFound([]() { web.send(404, "text/plain", "not found"); });
   web.begin();
@@ -2675,7 +2760,7 @@ static void wifiLoop() {
     web_seen = false;
 #if STOP_ON_LINK_LOSS
     mkrStop();
-    xiaoEvent("# browser panel lost -> STOP sent");
+    xiaoEvent("# browser panel lost -> STOP sent (always: override does not cover it)");
 #endif
   }
 
