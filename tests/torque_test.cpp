@@ -12,6 +12,7 @@ int main() {
   assert(r.allocation.requestedTorque.x<0);
   const float spinning[]={0,0,20};r=airx::compute(p,airx::Physics,grid,0,0,spinning,14.2f,22);
   assert(r.valid);for(float d:r.mechanical_deg)assert(d>0); // matches repo: positive vane opposes positive spin
+  p.angleLimit=10;p.linearLimit=15; // exercise the limiter at a small cap; the shipped default is now 20/22
   for(airx::Mode mode:{airx::Physics,airx::Lookup}) {
     r=airx::compute(p,mode,grid,5,-3,spinning,14.2f,22);assert(r.valid);
     for(float d:r.mechanical_deg)assert(std::fabs(d)<=p.angleLimit+.0001f);
@@ -22,7 +23,7 @@ int main() {
   r=airx::compute(p,airx::Lookup,grid,5,0,zero,2,22);assert(r.valid&&r.lowThrust); // spool-up below table domain is neutral
   r=airx::compute(p,airx::Lookup,grid,5,0,zero,30,22);assert(!r.valid); // no high-thrust extrapolation
   r=airx::compute(p,airx::Physics,grid,5,0,zero,0,22);assert(r.valid&&r.lowThrust);
-  assert(!airx::set(p,"tforce",0));assert(!airx::set(p,"tkpx",NAN));assert(!airx::set(p,"tlimit",20));
+  assert(!airx::set(p,"tforce",0));assert(!airx::set(p,"tkpx",NAN));assert(!airx::set(p,"tlimit",46));
   assert(airx::set(p,"tlimit",5));assert(airx::set(p,"tforce",1));assert(p.angleLimit==5&&p.forceSign==1);
   assert(!airx::set(p,"unknown",1));
   const float T=airx::thrustTarget(1500,2.9f,1,1);assert(std::fabs(T-14.2196425f)<1e-4f);

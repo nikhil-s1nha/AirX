@@ -119,7 +119,7 @@ The biggest unknown is fan vibration that changes the accelerometer reading with
 
 **Simulator:** `tools/zhold_sim` runs the same estimator and controller code against a rail model with friction, fan lag, and wrong thrust figures, sensor bias and vibration. Build it with `g++ -O2 -std=c++17 -o sim sim.cpp -lm && ./sim`. Over 200 noisy runs per case it never reached the top stop (worst 346 mm), and the worst landing was 0.54 m/s. Hold accuracy was 30–150 mm, depending on how much the vibration bias shifts with throttle. Put your own numbers into its cases.
 
-**If Z-hold refuses with "hover throttle above the cap":** the thrust model scales with pack voltage as (V/22.4)^1.611. A floating A3 (no divider fitted) often reads 10–14 V, which makes the model think the pack is nearly flat. Send `cfg vsense 0` to ignore A3: the model then uses 22.4 V, and the low-voltage check is off. Use `cfg vsense 1` once the divider is wired. If the pack really is that low, the refusal is right.
+**If Z-hold refuses with "hover throttle above the cap":** the thrust model scales with pack voltage as (V/22.4)^1.611. A floating A3 (no divider fitted) often reads 10–14 V, which makes the model think the pack is nearly flat. A3 is therefore ignored by default (`cfg vsense 0`) and the model uses 22.4 V. Send `cfg vsense 1` after each boot to use A3, once its reading matches a multimeter. If the pack really is that low, the refusal is right.
 
 **Vibration and liftoff detection (stand-2.0, after the first hover log):** the first two Z-hold attempts never left the floor. Both aborted at PRELOAD with "lifted during preload", but the vehicle hadn't moved: the **fan's once-per-revolution shake was aliasing** into the accelerometer.
 - **The rotor frequency:** the rotor turns at about 140 Hz at 1262 µs, and approaches 200 Hz around 0.33–0.37 throttle. Sampled at 200 Hz (the control loop) or 100 Hz (the plot stream), that folds down to 42 Hz, then to **2–8 Hz**, where it looks exactly like real motion.
@@ -228,7 +228,7 @@ Plays the stand_profile_sim curve (8 Dec) on the ESC. Use the panel's **Run prof
 
 Thrust then appears as a second chart.
 
-**Low-voltage stop:** the original sketch aborted below 3.4 V per cell under load. Here that's the general LV check, which is off by default. Turn it on with `cfg lv 20400` once the balance-lead divider is fitted.
+**No low-voltage stop:** the firmware no longer refuses to start or aborts on pack voltage (`cfg lv` and `fault lv` are gone), because the A3 reading was inaccurate. The pack reading is still shown and logged. Use a LiPo cell alarm on the balance lead.
 
 ## 5 V rail monitor (brown-out hunting)
 
@@ -275,7 +275,6 @@ The log is a CSV with one row per line from the MKR:
 
 **Checks are OFF by default** (`SAFETY_CHECKS 0` in the MKR sketch, `STOP_ON_LINK_LOSS 0` in the XIAO sketch), for a plain ESC → EDF stand test:
 - no arming-switch check;
-- no low-voltage check;
 - no heartbeat timeout;
 - no automatic STOP when the panel or Wi-Fi goes away.
 
@@ -287,12 +286,10 @@ With checks ON:
 - **Pulse width:** hard-clamped to 1000–2000 µs whatever the config says. Changes land on a PWM frame boundary through the buffered CCB register.
 - **Before a run** (`sweep` or `hold`), all of these must be true:
   - pulses have been on at 1000 µs for at least 3 s;
-  - the arming switch (A1) is ON **and** has been seen OFF since boot;
-  - the pack voltage is not under the LV limit.
+  - the arming switch (A1) is ON **and** has been seen OFF since boot.
 - **During a run**, it drops to 1000 µs if:
   - there's no line from the host for 1 s (heartbeat; the script sends `hb` every 200 ms);
-  - the arming switch goes OFF;
-  - the pack stays below 19.8 V for 1 s (only if A3 reads above 5 V, meaning the divider is fitted).
+  - the arming switch goes OFF.
 - **`off` while running:** 1000 µs for 0.5 s, then pulses stop.
 - **Watchdog:** 250 ms. After a reset, the MKR comes up in OFF with A5 low.
 - **No full-throttle-at-boot path:** there's no ESC throttle-range calibration in this firmware.
@@ -638,7 +635,6 @@ including the history the XIAO replays to a new page. The full CSV / raw log sti
 | `thold` | "THOLD above the ceiling" | message (it is still pulled down) |
 | `tof` | ToF wiring notes at start-up / `tof init` | message |
 | `link` | heartbeat abort: stops the motor if the panel / Wi-Fi is quiet for 1 s (`cfg hb`) | **abort** |
-| `lv` | low-pack refusal / abort (`cfg lv`): needs a working pack reading | **abort** |
 
-`fault` lists them; `fault off all` / `fault on all` switch the messages only; link and lv change only when named (the
-panel asks before switching them on). Off by default on this build (SAFETY_CHECKS 0).
+`fault` lists them; `fault off all` / `fault on all` switch the messages only; link changes only when named (the
+panel asks before switching it on). Off by default on this build (SAFETY_CHECKS 0).

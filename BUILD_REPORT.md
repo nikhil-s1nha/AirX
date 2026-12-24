@@ -6,10 +6,12 @@ Arduino CLI 0.34.0; Arduino SAMD 1.8.14; ESP32 Arduino 3.3.13; SD 1.2.4; Pololu 
 
 | Target | Flash bytes | RAM bytes | Result |
 |---|---:|---:|---|
-| mkr-arm | 123020 | 13108 | Compiled successfully |
-| mkr-stand-no-switch | 122892 | 13108 | Compiled successfully |
+| mkr-arm (stand-3.4.3-nolv) | 125388 | 13136 | Compiled successfully |
+| mkr-stand-no-switch (stand-3.4.3-nolv-extkill) | 125268 | 13136 | Compiled successfully |
 | xiao-c6 | 1200643 | 66232 | Compiled successfully |
 | xiao-c3 | 1169697 | 60524 | Compiled successfully |
+
+The MKR images were rebuilt without the pack-voltage start refusal, low-voltage abort and leancheck voltage gate, and with the thrust model fixed at 22.4 V by default (`cfg vsense 0`). The XIAO images were not rebuilt: their panel still shows a "low pack" box, which the new MKR firmware rejects as an unknown fault.
 
 Passed:
 

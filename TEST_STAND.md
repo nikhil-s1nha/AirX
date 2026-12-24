@@ -9,7 +9,7 @@ Based on AirX commit `45832361b6a54f7b6f38895a05a715fa9403e8cc`. This package in
 - Prebuilt binaries and exact build results are in the release's `firmware/` and `BUILD_REPORT.md`.
 - Do not use the MKR `with_bootloader` file to overwrite a bootloader. The normal application binary is the intended Arduino/bossac upload image.
 
-The checked build with A1 interlock requires the switch to be seen OFF then ON. A separate **mkr-stand-no-switch** build omits only A1 for the constrained stand; watchdog, link timeout, voltage configuration and STOP remain. Select the variant matching the actual stand. The independent physical motor kill is still needed. Nothing here uploads automatically.
+The checked build with A1 interlock requires the switch to be seen OFF then ON. A separate **mkr-stand-no-switch** build omits only A1 for the constrained stand; watchdog, link timeout and STOP remain. Select the variant matching the actual stand. The independent physical motor kill is still needed. Nothing here uploads automatically.
 
 ## Preserved hardware
 
