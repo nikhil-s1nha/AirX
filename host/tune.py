@@ -85,6 +85,7 @@ AirX tuner      port {cfg['port']}
   3  Try my own P/D     type p6.5 or d0.39, press Enter to test
   4  Change port, throttle, lean, gyro filter or vane rate
   5  Low-lag preset: vane rate 330 Hz + gyro filter 20 Hz (watch the servos for heat)
+  6  Commission        the full stand check: pack sensor, thrust, X and Y gains, verify, report (~35 min)
   q  Quit""")
         try:
             choice = input("choose: ").strip().lower()
@@ -122,8 +123,13 @@ AirX tuner      port {cfg['port']}
         elif choice == "5":
             cfg["lpf"], cfg["vanehz"] = 20.0, 330
             print("  set: gyro filter 20 Hz, vane rate 330 Hz. Feel the servos after the first run: if they are hot or loud, use option 4 to set the vane rate to 50 (0 would not undo it).")
+        elif choice == "6":
+            rig = ask("rig: spring (the stand) or free (no spring)", "spring")
+            holds = ask("thrust points, Hold %", "7.25,8,9")
+            run(commission, [cfg["port"], "--rig", rig, "--holds", holds, "--target", cfg["target"], "--lpf", cfg["lpf"],
+                             "--rest", cfg["rest"]] + (["--vanehz", int(cfg["vanehz"])] if cfg["vanehz"] else []))
         else:
-            print("  type 1, 2, 3, 4 or q")
+            print("  type 1, 2, 3, 4, 5, 6 or q")
 
 
 if __name__ == "__main__":

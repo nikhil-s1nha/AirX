@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""Commissioning run for the AirX stand: everything we can automate before taking it outside.
+
+    python3 host/commission.py                 # port as in tune.py, rig with the spring, holds 7.25 / 8 / 9 %
+    python3 host/commission.py --rig free      # the same on a rig with no spring (also gates on reaching the target)
+    python3 host/commission.py --quick         # one thrust only, about a quarter of the spin-ups
+
+What it does, in order (each stage prints PASS / FAIL / SKIPPED and the report says what it did not check):
+
+  1. Preflight   link, IMU stable for 10 s, gyro zero, battery.
+  2. Pack sensor (if the A3 divider is fitted) enable it and calibrate it against your meter.
+  3. Thrust      (if you have a scale) spin up at each Hold, you type the scale reading, it compares the model.
+  4. Edges       per axis (X: V2/V4 leans, Y: V1/V3 leans) at the highest thrust: raise P (D = 0.085 * P) until the stand
+                 stops being calm, confirm the failure once, then take 65 % of the failing P.
+  5. Verify      the chosen gains, twice at every thrust. Must be calm and repeat within 0.7 deg.
+  6. Report      report.md, gains.json, results.csv; the cfg lines, and a pass/fail list.
+
+It does not make the vehicle flight-ready. Yaw, thrust-to-weight, the failsafe, altitude sensing outdoors and the
+radio range are listed in the report as NOT CHECKED. A passing report means "the attitude loops are stable on the
+stand", nothing more. Hand on the motor kill the whole time.
+"""
+import argparse
+import csv
+import datetime as dt
+import glob
+import json
+import os
+import select
+import sys
+import time
+from types import SimpleNamespace
+
+import auto_tune as at
+from auto_tune import S
+
+LADDER = [3.0, 4.5, 6.75, 8.4, 10.0, 12.0]          # P steps for the edge search
+AXES = {"x": ("v4", "X gains (V2/V4 leans)"), "y": ("v1", "Y gains (V1/V3 leans)")}
+CALM = dict(shake=1.0, ring=0.8, hold_sd=0.9, chatter=4.5, sat=0.06)
+
+
+def calm(m):
+    """A run counts as calm only if nothing was flagged and every number is inside its limit."""
+    if m.get("flag"):
+        return False
+    try:
+        return (m["idle_sd"] <= CALM["shake"] and m["ring"] <= CALM["ring"] and m["hold_sd"] <= CALM["hold_sd"]
+                and m["vane_hf"] <= CALM["chatter"] and m["sat"] <= CALM["sat"])
+    except TypeError:
+        return False
+
+
+def ask(prompt, default=""):
+    got = input(f"  {prompt}" + (f" [{default}]" if default != "" else "") + ": ").strip()
+    return got if got else str(default)
+
+
+def yes(prompt):
+    return ask(prompt + " (y/N)", "").lower().startswith("y")
+
+
+class Commission:
+    def __init__(self, rig, args, outdir):
+        self.rig, self.args, self.out = rig, args, outdir
+        self.rows, self.gates, self.notes = [], [], []
+        self.spins = 0
+        self.gains = {}
+        self.pack_ok = False
+        self.thrust_rows = []
+
+    # -- bookkeeping
+    def gate(self, name, status, detail=""):
+        self.gates.append((name, status, detail))
+        print(f"  [{status}] {name}" + (f": {detail}" if detail else ""))
+
+    def rest(self, seconds=None):
+        n = int(self.args.rest if seconds is None else seconds)
+        for left in range(n, 0, -1):
+            if left % 15 == 0 or left <= 3:
+                print(f"      rest {left} s", flush=True)
+            time.sleep(0.01 if self.rig.sim else 1)
+
+    def battery_break(self):
+        lk, a = self.rig.link, self.args
+        if self.pack_ok and lk.pack_mv:
+            cell = lk.pack_mv / 1000.0 / a.cells
+            if cell < a.min_cell:
+                input(f"\n  PACK LOW: {lk.pack_mv / 1000:.2f} V = {cell:.2f} V/cell (limit {a.min_cell}). Swap the battery, then press Enter ")
+            return
+        if self.spins and self.spins % a.battery_every == 0 and not self.rig.sim:
+            input(f"\n  {self.spins} spin-ups done. No pack sensor, so swap or check the battery, then press Enter ")
+
+    def run(self, label, axis, hold, kp, kd):
+        a, rig = self.args, self.rig
+        self.battery_break()
+        a.direction, a.hold = AXES[axis][0], hold
+        p = dict(tkpy=kp, tkdy=kd, sglpf=a.lpf)
+        n = len(self.rows) + 1
+        print(f"\n[{n}] {label}: {axis.upper()} axis  Hold {hold:g} %  kp {kp:g}  kd {kd:g}  filter {a.lpf:g} Hz")
+        self.spins += 1
+        try:
+            m, fw = rig.trial(p)
+        except at.LinkError as e:
+            if not rig.link.alive:
+                raise
+            print(f"    refused/failed: {e}")
+            rig.safe_stop()
+            m = at.analyze([], [], a.target)
+            m["flag"], fw = "refused", {}
+        row = dict(trial=n, label=label, axis=axis, hold=hold, kp=kp, kd=kd, calm=int(calm(m)), **m, **fw)
+        self.rows.append(row)
+        print(f"    shake-before {m['idle_sd']}  held {m['hold_mean']} +/- {m['hold_sd']}  ring {m['ring']}  "
+              f"chatter {m['vane_hf']}  at cap {m['sat']}  -> {'CALM' if row['calm'] else 'NOT CALM'} {m['flag'] or ''}")
+        with open(os.path.join(self.out, "results.csv"), "w", newline="") as f:
+            cols = sorted({k for r in self.rows for k in r})
+            w = csv.DictWriter(f, fieldnames=cols)
+            w.writeheader()
+            w.writerows(self.rows)
+        self.rest()
+        return m, row
+
+    # -- stages
+    def preflight(self):
+        lk, rig = self.rig.link, self.rig
+        print("\n== 1. Preflight")
+        lk.send("stab off")
+        mark = lk.mark()
+        t_end = time.monotonic() + (0.2 if rig.sim else 10)
+        while time.monotonic() < t_end:
+            time.sleep(0.05)
+        lost = [t for t in lk.events_since(mark) if "IMU lost" in t]
+        self.gate("IMU stable for 10 s", "FAIL" if lost else "PASS", f"{len(lost)} 'IMU lost' messages" if lost else "")
+        if lost:
+            raise at.LinkError("the IMU is dropping out: fix that before any spin-up (check the 3.9.1 build and the wiring)")
+        rig.zero_gyro()
+        cur = rig.read_params()
+        for k in rig.orig:
+            rig.orig[k] = cur.get(k, rig.orig[k])
+        rig.set_vane_limits(self.args)
+        self.gate("gyro zero", "PASS")
+
+    def pack_stage(self):
+        print("\n== 2. Pack sensor")
+        lk, a = self.rig.link, self.args
+        if not yes("Is the A3 pack divider (100k / 12k) fitted and wired?"):
+            self.gate("pack sensor calibrated", "SKIPPED", "no divider yet: nothing watches the battery")
+            return
+        lk.cmd("cfg vsense 1", r"pack sense")
+        time.sleep(0.2 if self.rig.sim else 1.5)
+        raw = lk.pack_mv
+        if not raw:
+            self.gate("pack sensor calibrated", "FAIL", "no reading after cfg vsense 1")
+            return
+        print(f"  the stand reads {raw / 1000:.2f} V (raw)")
+        meter = float(ask("measure the pack with a meter and type the volts", f"{raw / 1000:.2f}"))
+        gain = max(0.8, min(1.2, meter / (raw / 1000.0)))
+        lk.send(f"cfg gain {gain:.3f}")
+        time.sleep(0.2 if self.rig.sim else 1.5)
+        after = (lk.pack_mv or raw) / 1000.0
+        ok = abs(after - meter) <= 0.15
+        self.pack_ok = ok
+        self.gate("pack sensor calibrated", "PASS" if ok else "FAIL",
+                  f"meter {meter:.2f} V, stand {after:.2f} V (gain {gain:.3f}), {after / a.cells:.2f} V/cell")
+        self.notes.append("The pack settings reset at reboot: send `cfg vsense 1` and `cfg gain %.3f` after every boot, "
+                          "or bake them in. The firmware has no command to set a low-voltage cutoff yet." % gain)
+
+    def thrust_stage(self):
+        print("\n== 3. Thrust against the model")
+        if not yes("Do you have a scale under the stand to read thrust?"):
+            self.gate("thrust model checked", "SKIPPED", "thrust is unmeasured; the controller's torque scale is unverified")
+            return
+        rig, lk, a = self.rig, self.rig.link, self.args
+        for hold in a.holds:
+            rig.stab_off()
+            lk.cmd("torque physics", r"^# TCFG ")
+            lk.cmd("torque live", r"^# TCFG \d 0 ")
+            lk.cmd("stab on", r"^# STAB ON")
+            lk.cmd("on", r"^# (ON |already ON)", 3.0)
+            rig.sleep(a.arm_wait)
+            lk.clear_telemetry()
+            lk.send(f"hold {hold:g}")
+            rig.sleep(4.0)
+            with lk.lock:
+                model = lk.b[-1][4] if lk.b else None
+            print(f"  fan at Hold {hold:g} %. The controller's thrust estimate is {model if model is None else round(model, 1)} N.")
+            print("  type the scale reading in grams and press Enter (15 s):")
+            ready = select.select([sys.stdin], [], [], 15)[0] if not rig.sim else []
+            reading = sys.stdin.readline().strip() if ready else ""
+            rig.safe_stop()
+            try:
+                grams = float(reading)
+                meas = grams / 1000.0 * 9.80665
+                ratio = meas / model if model else None
+                self.thrust_rows.append(dict(hold=hold, model_N=model, measured_N=round(meas, 2), ratio=ratio))
+                print(f"  measured {meas:.1f} N vs model {model:.1f} N: ratio {ratio:.2f}")
+            except (ValueError, TypeError):
+                print("  no reading taken for this Hold")
+            self.rest(20)
+        if not self.thrust_rows:
+            self.gate("thrust model checked", "SKIPPED", "no readings")
+            return
+        worst = max(abs(1 - r["ratio"]) for r in self.thrust_rows if r["ratio"])
+        self.gate("thrust model checked", "PASS" if worst <= 0.15 else "FAIL",
+                  "ratios " + ", ".join(f"{r['hold']:g}%: {r['ratio']:.2f}" for r in self.thrust_rows if r["ratio"]))
+
+    def edge(self, axis, hold):
+        """Raise P until a run is not calm (and stays not calm on one repeat). Returns (last_pass, first_fail)."""
+        a = self.args
+        last_pass = fail = None
+        for kp in LADDER:
+            kd = round(a.dratio * kp, 3)
+            m, row = self.run("edge", axis, hold, kp, kd)
+            ok = row["calm"]
+            if not ok and not m.get("flag", "").startswith("aborted"):
+                m2, row2 = self.run("edge confirm", axis, hold, kp, kd)
+                ok = row2["calm"]
+            if ok:
+                last_pass = kp
+            else:
+                fail = kp
+                break
+            if m.get("flag", "").startswith("aborted"):
+                fail = kp
+                break
+        if last_pass is None and fail == LADDER[0]:
+            m, row = self.run("edge low", axis, hold, 1.5, round(a.dratio * 1.5, 3))
+            if row["calm"]:
+                last_pass = 1.5
+        return last_pass, fail
+
+    def tune_axis(self, axis):
+        a = self.args
+        print(f"\n== 4. Stability edge: {AXES[axis][1]}")
+        hold = max(a.holds)                  # the edge is searched at the highest thrust only; verify covers the rest
+        last_pass, fail = self.edge(axis, hold)
+        if last_pass is None:
+            self.gate(f"{axis.upper()} axis has a calm gain", "FAIL", f"no calm setting found at Hold {hold:g} %")
+            return None
+        if fail is None:
+            kp = round(last_pass * 0.8, 2)
+            self.notes.append(f"{axis.upper()} axis: still calm at P {last_pass:g}, the highest step tried, so the real "
+                              f"edge is above that; used 80 % of it")
+        else:
+            kp = round(min(0.65 * fail, last_pass), 2)
+        kd = round(a.dratio * kp, 3)
+        print(f"  Hold {hold:g} %: calm up to P {last_pass}, fails at {fail}: take P {kp}, D {kd}")
+        self.gate(f"{axis.upper()} axis has a calm gain", "PASS", f"edge: calm P {last_pass}, fails {fail}; chosen P {kp}, D {kd}")
+        self.gains[axis] = dict(kp=kp, kd=kd, edge_pass=last_pass, edge_fail=fail, edge_hold=hold)
+        return kp, kd
+
+    def verify_axis(self, axis):
+        a = self.args
+        kp, kd = self.gains[axis]["kp"], self.gains[axis]["kd"]
+        print(f"\n== 5. Verify {axis.upper()} at P {kp}, D {kd}")
+        allok, worst_reach = True, 1.0
+        for hold in a.holds:
+            runs = [self.run("verify", axis, hold, kp, kd) for _ in range(2)]
+            held = [r[0]["hold_mean"] for r in runs if r[0].get("hold_mean") is not None]
+            repeat = (abs(held[0] - held[1]) <= 0.7) if len(held) == 2 else False
+            ok = all(r[1]["calm"] for r in runs) and repeat
+            allok &= ok
+            for h in held:
+                worst_reach = min(worst_reach, h / a.target)
+            print(f"  Hold {hold:g} %: {'PASS' if ok else 'FAIL'}  held {held}  (repeat within 0.7: {repeat})")
+        self.gate(f"{axis.upper()} verified at every thrust", "PASS" if allok else "FAIL", f"lowest held/target {worst_reach:.2f}")
+        if a.rig == "free":
+            self.gate(f"{axis.upper()} reaches the commanded lean (no spring)", "PASS" if worst_reach >= 0.9 else "FAIL",
+                      f"held/target {worst_reach:.2f} (want >= 0.90)")
+        else:
+            self.notes.append(f"{axis.upper()} held/target {worst_reach:.2f} on the sprung stand: expected to be below 1 (the spring); "
+                              "rerun with --rig free to check the real tracking")
+
+    def report(self):
+        a = self.args
+        lines = [f"# AirX commissioning report", "",
+                 f"Run {dt.datetime.now():%Y-%m-%d %H:%M}, rig: {a.rig}, Hold {', '.join(f'{h:g}' for h in a.holds)} %, "
+                 f"lean {a.target:g} deg, gyro filter {a.lpf:g} Hz, {self.spins} spin-ups.", "", "## Gates", ""]
+        for name, status, detail in self.gates:
+            lines.append(f"- **{status}** {name}" + (f": {detail}" if detail else ""))
+        lines += ["", "## Gains to use", ""]
+        if "x" in self.gains:
+            lines += [f"- X axis: `cfg tkpx {self.gains['x']['kp']:g}`, `cfg tkdx {self.gains['x']['kd']:g}`"]
+        if "y" in self.gains:
+            lines += [f"- Y axis: `cfg tkpy {self.gains['y']['kp']:g}`, `cfg tkdy {self.gains['y']['kd']:g}`"]
+        lines += [f"- `cfg sglpf {a.lpf:g}`", "", "To make them the firmware defaults: "
+                  "`python3 tools/apply_gains.py <this folder>/gains.json`, then rebuild and flash.", ""]
+        if self.thrust_rows:
+            lines += ["## Thrust", ""] + [f"- Hold {r['hold']:g} %: model {r['model_N']} N, measured {r['measured_N']} N, ratio {r['ratio']}"
+                                          for r in self.thrust_rows] + [""]
+        if self.notes:
+            lines += ["## Notes", ""] + [f"- {n}" for n in self.notes] + [""]
+        lines += ["## NOT checked by this run (each one can stop a flight)", "",
+                  "- Thrust-to-weight: the vehicle's mass and its thrust on your 6S pack at full throttle.",
+                  "- Yaw / roll damping (`tkdz`): never excited.",
+                  "- Failsafe: today a lost link stops the motor, which in flight means falling. Decide the behaviour first.",
+                  "- Radio range: the ground station is Wi-Fi; check it outdoors with the motor off.",
+                  "- Altitude sensing outdoors: the VL53L0X time-of-flight sensors fail in sunlight.",
+                  "- Low-voltage cutoff: the firmware has the limit but no command to set it.",
+                  "- Steady offsets: with no integral, a center-of-mass or thrust-line offset leaves a constant tilt.",
+                  "- Free-flight dynamics: run this again with `--rig free` and then on a tether.", ""]
+        with open(os.path.join(self.out, "report.md"), "w") as f:
+            f.write("\n".join(lines))
+        with open(os.path.join(self.out, "gains.json"), "w") as f:
+            json.dump(dict(rig=a.rig, lpf=a.lpf, holds=a.holds, **self.gains), f, indent=2)
+        print("\n" + "\n".join(lines))
+        print(f"\nsaved to {self.out}/ (report.md, gains.json, results.csv)")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("port", nargs="?", default=S.PORT)
+    ap.add_argument("--rig", choices=("spring", "free"), default="spring")
+    ap.add_argument("--holds", default="7.25,8,9", help="thrust points, Hold %%, comma separated")
+    ap.add_argument("--quick", action="store_true", help="only the first Hold")
+    ap.add_argument("--axes", default="x,y")
+    ap.add_argument("--target", type=float, default=S.TARGET)
+    ap.add_argument("--lpf", type=float, default=20.0)
+    ap.add_argument("--dratio", type=float, default=0.085, help="D = this * P (0.0867 was calm on the stand)")
+    ap.add_argument("--rest", type=float, default=60.0)
+    ap.add_argument("--cells", type=int, default=6)
+    ap.add_argument("--min-cell", type=float, default=3.7, help="pause for a battery swap below this V/cell")
+    ap.add_argument("--battery-every", type=int, default=10, help="without a pack sensor, ask for a battery check this often")
+    ap.add_argument("--vlim", type=float, default=40.0)
+    ap.add_argument("--vanehz", type=int)
+    ap.add_argument("--arm-wait", type=float, default=3.5)
+    ap.add_argument("--settle", type=float, default=2.0)
+    ap.add_argument("--abort-lean", type=float, default=25.0)
+    ap.add_argument("--sim", action="store_true")
+    ap.add_argument("--out")
+    args = ap.parse_args()
+    args.holds = [float(h) for h in args.holds.split(",")][:1 if args.quick else None]
+    args.axes = [x for x in args.axes.split(",") if x in AXES]
+    # fields the shared Rig/trial code reads
+    args.direction, args.hold = "v4", args.holds[0]
+    args.no_level, args.cooldown = False, 0.0
+    args.max_kp, args.max_kd, args.lpf_min, args.lpf_max = 20.0, 5.0, 2.0, 25.0
+    args.start_kp = args.start_kd = None
+
+    outdir = args.out or "commission_" + dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    os.makedirs(outdir, exist_ok=True)
+    raw = os.path.join(outdir, "raw.log")
+    try:
+        link = at.SimLink(args.port, raw) if args.sim else at.Link(args.port, raw)
+    except (OSError, at.LinkError) as e:
+        sys.exit(f"cannot connect to {args.port}: {e}")
+    rig = at.Rig(link, args)
+    com = Commission(rig, args, outdir)
+
+    spins = len(args.axes) * (5 + len(args.holds) * 2)
+    print(f"""
+COMMISSIONING   rig: {args.rig}   Hold {', '.join(f'{h:g}' for h in args.holds)} %   axes {', '.join(a.upper() for a in args.axes)}
+  roughly {spins} spin-ups, about {spins * (20 + args.rest) / 60:.0f} minutes plus battery swaps.
+  * stand strapped down, upright, free to lean; fan not spinning yet; hand on the motor power kill the whole time
+  * keep the ground station (host/ground_station.py) closed""")
+    if not args.sim and input("Type GO to start: ").strip().upper() != "GO":
+        link.close()
+        return
+    try:
+        com.preflight()
+        com.pack_stage()
+        com.thrust_stage()
+        for axis in args.axes:
+            if com.tune_axis(axis):
+                com.verify_axis(axis)
+    except (KeyboardInterrupt, EOFError):
+        print("\nstopping")
+        rig.safe_stop()
+    except at.LinkError as e:
+        print(f"\nERROR: {e}")
+        rig.safe_stop()
+        com.gate("run completed", "FAIL", str(e))
+    finally:
+        com.report()
+        link.close()
+
+
+if __name__ == "__main__":
+    main()

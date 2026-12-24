@@ -167,6 +167,7 @@ class Link:
         self.events = []                      # (host_s, text) for '# ...' lines
         self.a, self.b = [], []               # parsed A (stabilizer) / B (torque) telemetry
         self.state = ""
+        self.pack_mv = None                   # from the T line: the A3 pack reading (0 until the divider is enabled)
         self.alive = True
         self.last_rx = time.monotonic()
         self.lock = threading.Lock()
@@ -275,6 +276,8 @@ class Link:
                                        int(p[16]) / 1000.0, int(p[4]) / 1000.0))
                 elif p[0] == "T" and len(p) >= 3:
                     self.state = p[2]
+                    if len(p) >= 8:
+                        self.pack_mv = int(p[7])
             except (ValueError, IndexError):
                 pass
         if self.raw and (head == "#" or s[:2] in ("A,", "B,", "T,")):
