@@ -61,7 +61,7 @@ static const float    VDIV_RATIO      = 12.0f / 112.0f;
 static const float    V5_RATIO        = 6.8f / 16.8f;   // VIN -> 10k -> A2 -> 6.8k -> GND
 static const uint32_t V5_DIP_MV       = 4500;           // log a "5V DIP" event below this
 static const uint32_t LINK_BAUD       = 921600;
-#define FW_VERSION "stand-3.1-leancheck"   // shown at boot and by `status`
+#define FW_VERSION "stand-3.4.1-leancheck"   // shown at boot and by status
 
 #define PIN_ARM  A1
 #define PIN_VBAT A3
@@ -150,6 +150,9 @@ static State    state         = ST_OFF;
 static uint16_t thr_us        = THR_FLOOR_US;
 static uint32_t pulses_since  = 0;   // when 1000 µs pulses started (ESC arming)
 static uint32_t last_rx_ms    = 0;
+// Link age check. last_rx_ms can be a few ms NEWER than the loop's `now` (a line read after `now` was
+// taken), so the difference must be signed: unsigned, it wraps to a huge age and a false timeout.
+static bool linkSilent(uint32_t now, uint32_t ms) { return (int32_t)(now - last_rx_ms) > (int32_t)ms; }
 static uint32_t off_at        = 0;   // pending "off" after a run is stopped (0 = none)
 static bool     vanes_on      = false;
 
@@ -808,7 +811,7 @@ static uint32_t z_last_us = 0, z_last_out = 0, z_fail = 0;
 //   BNO055   0x28  IMUPLUS fusion, 100 Hz. Burst 0x08..0x35 (46 bytes).
 //   LSM6DSOX 0x6A  833 Hz, +-16 g, +-2000 dps. Burst 0x20..0x2D (temp, gyro, accel).
 //   LIS3MDL  0x1C  80 Hz UHP, +-4 gauss. Burst 0x28..0x2D.
-// Raw sensor frames: the 30 deg sled rotation is NOT applied here.
+// Raw sensor frames: the -30 deg sled rotation is NOT applied here.
 // Stream line (raw register values; the plot page applies the scales):
 //   I,ms,present, bno: ax ay az gx gy gz heading roll pitch qw qx qy qz lx ly lz temp calib,
 //                 lsm: temp gx gy gz ax ay az,  lis: mx my mz
@@ -841,20 +844,85 @@ static bool i2cRd(uint8_t addr, uint8_t reg, uint8_t *buf, uint8_t n) {
 
 static int16_t le16(const uint8_t *b, int i) { return (int16_t)(b[i] | (b[i + 1] << 8)); }
 
-static bool bnoInit() {
-  digitalWrite(PIN_BNO_RST, LOW);                // hardware reset
-  waitMs(10);
-  digitalWrite(PIN_BNO_RST, HIGH);
-  waitMs(700);                                   // BNO055 boot (~650 ms)
+static uint8_t bno_last_id = 0;                  // last chip-id byte read (0 = no reply)
+
+static bool bnoConfigure() {                     // chip already booted: set IMUPLUS mode
   uint8_t id = 0;
-  if (!i2cRd(BNO_ADDR, 0x00, &id, 1) || id != 0xA0) return false;
+  bool rx = i2cRd(BNO_ADDR, 0x00, &id, 1);
+  bno_last_id = rx ? id : 0;
+  if (!rx || id != 0xA0) return false;
   i2cWr(BNO_ADDR, 0x3D, 0x00);  waitMs(25);      // OPR_MODE = CONFIG
   i2cWr(BNO_ADDR, 0x07, 0x00);                   // PAGE 0
   i2cWr(BNO_ADDR, 0x3E, 0x00);                   // PWR_MODE normal
   i2cWr(BNO_ADDR, 0x3B, 0x00);                   // UNIT_SEL: m/s2, dps, deg, degC
   waitMs(10);
   i2cWr(BNO_ADDR, 0x3D, 0x08);  waitMs(25);      // OPR_MODE = IMUPLUS
-  return true;
+  uint8_t m = 0;                                 // confirm the mode took
+  return i2cRd(BNO_ADDR, 0x3D, &m, 1) && (m & 0x0F) == 0x08;
+}
+
+// The chip can answer, accept IMUPLUS and still send all zeros (seen on the stand after a reset),
+// so it only counts as started once a unit quaternion arrives.
+static uint8_t bno_tries = 0, bno_silent = 0;    // last bnoInit(): resets used, times it came up silent
+static uint8_t bno_sys_st = 0, bno_sys_err = 0;  // SYS_STATUS / SYS_ERR at the last silent start
+static bool bnoLive() {
+  uint8_t b[8];
+  if (!i2cRd(BNO_ADDR, 0x20, b, 8)) return false;
+  float n = 0;
+  for (int i = 0; i < 4; i++) { float q = le16(b, 2 * i) / 16384.0f; n += q * q; }
+  return n > 0.8f && n < 1.2f;
+}
+static void bnoNoteSilent() {
+  if (bno_silent < 255) bno_silent++;
+  uint8_t b[2] = {0, 0};
+  if (i2cRd(BNO_ADDR, 0x39, b, 2)) { bno_sys_st = b[0]; bno_sys_err = b[1]; }
+}
+
+static bool bnoInit() {                          // up to 3 tries, hardware reset each time
+  bno_tries = bno_silent = bno_sys_st = bno_sys_err = 0;
+  for (int attempt = 0; attempt < 3; attempt++) {
+    bno_tries++;
+    digitalWrite(PIN_BNO_RST, LOW);
+    waitMs(10);
+    digitalWrite(PIN_BNO_RST, HIGH);
+    waitMs(650);                                 // BNO055 boot (~650 ms typ.)
+    bool conf = false;
+    for (int t = 0; t < 10 && !conf; t++) {      // then poll up to 500 ms more
+      conf = bnoConfigure();
+      if (!conf) waitMs(50);
+    }
+    if (!conf) continue;
+    for (int t = 0; t < 50; t++) {               // up to 1 s for the first real attitude
+      if (bnoLive()) return true;
+      waitMs(20);
+    }
+    bnoNoteSilent();                             // configured but silent: reset it again
+  }
+  return false;
+}
+
+// Idle recovery, one short step per call so commands stay responsive (longest step ~60 ms):
+// reset -> 1.2 s -> configure -> 1 s -> accept only if live, else start over.
+static void bnoRecover(uint32_t now) {
+  static uint8_t ph = 0;
+  static uint32_t at = 0;
+  if (imu_present & 1) { ph = 0; at = now + 1000; return; }
+  if (isRunning(state) || (int32_t)(now - at) < 0) return;
+  if (ph == 0) {
+    digitalWrite(PIN_BNO_RST, LOW);
+    waitMs(10);
+    digitalWrite(PIN_BNO_RST, HIGH);
+    ph = 1; at = millis() + 1200;
+  } else if (ph == 1) {
+    bool ok = bnoConfigure();
+    ph = ok ? 2 : 0; at = millis() + (ok ? 1000 : 2000);
+  } else if (bnoLive()) {
+    imu_present |= 1; imu_fail_run[0] = 0; ph = 0;
+    out("# IMU bno055 recovered");
+  } else {
+    bnoNoteSilent();
+    ph = 0; at = now;
+  }
 }
 
 static bool lsmInit() {
@@ -890,6 +958,9 @@ static void imuInit() {
   if (lsmInit()) imu_present |= 2;
   if (lisInit()) imu_present |= 4;
   for (int i = 0; i < 3; i++) { imu_err[i] = 0; imu_fail_run[i] = 0; }
+  if (!(imu_present & 1))
+    outf("# IMU bno055 not started: %s (0x%02X); retrying every 3 s while idle",
+         bno_silent ? "no attitude data" : bno_last_id ? "chip not ready" : "no reply", bno_last_id);
   outf("# IMU bno055 %s, lsm6dsox %s, lis3mdl %s", (imu_present & 1) ? "ok" : "MISSING",
        (imu_present & 2) ? "ok" : "MISSING", (imu_present & 4) ? "ok" : "MISSING");
 }
@@ -937,6 +1008,13 @@ static void imuPoll(uint32_t now) {
     v[16] = (int8_t)b[44];                                         // temp
     v[17] = b[45];                                                 // CALIB_STAT
     n = appInts(line, n, cap, v, 18);
+    static uint8_t zeros = 0;                                      // answering but silent (quaternion 0,0,0,0)
+    if (v[9] | v[10] | v[11] | v[12]) zeros = 0;
+    else if (!isRunning(state) && ++zeros >= 50) {
+      zeros = 0; imu_present &= ~1;                                // bnoRecover() restarts it
+      bnoNoteSilent();
+      if (!(fault_mute & FM_IMU)) out("# IMU bno055 sends only zeros: restarting it");
+    }
   } else {
     n = appEmpty(line, n, cap, 18);
   }
@@ -968,6 +1046,7 @@ static void imuStatus() {
        cfg.imu_stream ? "on" : "off", cfg.imu_hz);
   outf("# IMU read errors bno %lu lsm %lu lis %lu", (unsigned long)imu_err[0],
        (unsigned long)imu_err[1], (unsigned long)imu_err[2]);
+  outf("# BNO start: %u resets, %u silent, last silent sys %u err %u", bno_tries, bno_silent, bno_sys_st, bno_sys_err);
   if (okc) outf("# BNO calib sys %u gyro %u accel %u mag %u", c >> 6, (c >> 4) & 3, (c >> 2) & 3, c & 3);
 }
 
@@ -1556,7 +1635,7 @@ static void printVaneCal() {
 // Tilt: BNO055 quaternion (absolute, from gravity) blended with the LSM gyro integral
 // (complementary filter, 0.5 s), so the tilt term isn't late either. `cfg sgyro 0` = BNO only.
 // Frames: sensor y runs along the vehicle (sign picked from gravity at `stab on`, vehicle upright),
-// the deck is turned `syaw` (default 30 deg) about it so body +x points at vane V1, exactly like
+// the deck is turned `syaw` (default -30 deg) about it so body +x points at vane V1, exactly like
 // the plotter's mount settings. Body: +z nose, +x toward V1, +y toward V2.
 // Errors:  tx = rotation about body x (nose toward -y is +), ty = rotation about body y (nose toward +x is +),
 //          absolute from gravity, minus the `stab level` trim;  roll = gyro-integrated since `stab on`.
@@ -1573,7 +1652,7 @@ struct StabCfg {
   float kp = 0.4f, kd = 0.20f, ki = 0.0f;        // tilt: vane deg per deg, per deg/s, per deg*s
                                                  // (stand 17 Dec: 1.0/0.15 oscillated at 1 Hz)
   float rkp = 0.15f, rkd = 0.02f, rki = 0.0f;    // roll (low: tiny roll inertia, see README)
-  float yaw = 30.0f;                             // deck yaw about the vehicle axis (deg)
+  float yaw = -30.0f;                            // deck yaw about the vehicle axis (deg): from above, IMU +x sits 30 deg from V1 toward V2
   float tiltmax = 40.0f;                         // neutral beyond this tilt (deg)
   float glpf = 25.0f;                            // gyro low-pass (Hz)
   float imax = 8.0f;                             // integrator limit (vane deg)
@@ -1662,7 +1741,7 @@ static void torqueService(uint32_t now) {
   if (dt > .05f) dt = .05f;
   const float target = airx::thrustTarget(thr_us, zprm.tmax, zVfac(), zprm.tgam);
   torque_thrust_N = airx::updateThrust(torque_thrust_N, target, dt, torque_cfg.motorTau);
-  if (torque_mode != airx::Legacy && stab_on && !torque_shadow && now - last_rx_ms > 1000) {
+  if (torque_mode != airx::Legacy && stab_on && !torque_shadow && linkSilent(now, 1000)) {
     torqueTrip("torque controller link timeout"); return;
   }
   if (!torque_zero_on) return;
@@ -2051,12 +2130,16 @@ static uint8_t  tof_zcnt[2] = {0, 0};
 static VL53L0X  tof_dev[2];
 #endif
 
+// Never ping a BNO055: see i2cScan().
 static bool i2cPing(uint8_t addr) { Wire.beginTransmission(addr); return Wire.endTransmission() == 0; }
 // I2C scan: who answers, with the names this build expects
 static void i2cScan(const char *tag) {
   char b[200]; int n = snprintf(b, sizeof b, "# %s I2C:", tag); int cnt = 0;
   for (uint8_t a = 0x08; a < 0x78; a++) {
-    if (!i2cPing(a)) continue;
+    // An empty write (ping) makes a BNO055 send all zeros until it is reset, so its two possible
+    // addresses are probed with a register read instead.
+    uint8_t id;
+    if (a == 0x28 || a == 0x29 ? !i2cRd(a, 0x00, &id, 1) : !i2cPing(a)) continue;
     const char *nm = a == 0x28 ? "BNO055" : a == 0x29 ? "VL53L0X-or-fin-BNO" : a == 0x30 ? "ToF1" : a == 0x31 ? "ToF2" :
                      a == 0x32 ? "ToF(no-XSHUT)" : a == 0x6A || a == 0x6B ? "LSM6DSOX" : a == 0x1C || a == 0x1E ? "LIS3MDL" :
                      a == 0x42 ? "GPS" : "?";
@@ -3196,6 +3279,8 @@ void loop() {
     usb_open = (bool)Serial;
   }
 
+  bnoRecover(now);                          // BNO055 dropped, silent or missed at boot: restart it while idle
+
   pollPort(Serial, 0);
   pollPort(Serial1, 1);
   updateArmSwitch(now);
@@ -3203,7 +3288,7 @@ void loop() {
   updateV5(now);
 
   if (isRunning(state)) {
-    if (cfg.hb_ms && now - last_rx_ms > cfg.hb_ms) {
+    if (cfg.hb_ms && linkSilent(now, cfg.hb_ms)) {
       abortRun("link timeout (no hb)");
     }
 #if REQUIRE_ARM_SWITCH
