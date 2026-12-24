@@ -11,7 +11,7 @@ Arduino CLI 0.34.0; Arduino SAMD 1.8.14; ESP32 Arduino 3.3.13; SD 1.2.4; Pololu 
 | xiao-c6 | 1200643 | 66232 | Compiled successfully |
 | xiao-c3 | 1169697 | 60524 | Compiled successfully |
 
-The MKR images were rebuilt without the pack-voltage start refusal, low-voltage abort and leancheck voltage gate, and with the thrust model fixed at 22.4 V by default (`cfg vsense 0`). The XIAO images were not rebuilt: their panel still shows a "low pack" box, which the new MKR firmware rejects as an unknown fault.
+The MKR images were rebuilt without the pack-voltage start refusal, low-voltage abort and leancheck voltage gate, and with the thrust model fixed at 22.4 V by default (`cfg vsense 0`). The XIAO images (and the ones in `downloads/AirX-radio-mac.zip`) were not rebuilt and are older than `xiao_bridge.ino`: build the XIAO from source.
 
 Passed:
 
@@ -27,4 +27,12 @@ PlatformIO MKR profiles are provided, but Arduino CLI is the verified release bu
 
 ## Subsequent bench observations
 
-The MKR Zero accepted the A1-interlocked image and its flash checksum was verified. The panel reported gyro zeroing complete. During preview startup the stabilizer reported that a valid BNO055 attitude was unavailable. This remains unresolved. No powered validation is recorded.
+The MKR Zero accepted the A1-interlocked image and its flash checksum was verified. The panel reported gyro zeroing complete. During preview startup the stabilizer reported that a valid BNO055 attitude was unavailable. The BNO055 startup fix is in this version.
+
+stand-3.4.3-nolv-extkill (the image in `firmware/mkr-stand-no-switch`), 24 December 2026:
+
+- Flashed and verified. 55 s with the motor off: 5,389 IMU lines, no BNO055, LSM6DSOX or height sensor errors.
+- Short low-throttle holds and STOP through the USB ground station.
+- Ground station, motor off, 163 s: 1.6 % of IMU lines lost, one link drop of about 1 s, no freeze.
+
+Still open: one watchdog restart with unknown cause; the stand's XIAO can block for 10 s on a client that vanished; the panel fixes have not been tested on the stand's own XIAO.

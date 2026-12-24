@@ -1,8 +1,50 @@
-# AirX stand-3.0 torque-control release
+# AirX stand 3.4.3
 
-**Start with [TEST_STAND.md](TEST_STAND.md).** This release adds selectable SI torque control, physics/lookup force inversion, acknowledged tuning controls, gyro zeroing and complete-table staging. Your servo calibration and port map are preserved. Safety checks and XIAO link-loss STOP are enabled by default; the older descriptions of disabled defaults below describe the upstream stand-2.18 behavior. A separate constrained-stand build omits only the A1 switch requirement when that switch is not fitted.
+MKR firmware **stand-3.4.3**, the stand's XIAO panel, and a USB ground station. Procedure: [TEST_STAND.md](TEST_STAND.md). Builds: [BUILD_REPORT.md](BUILD_REPORT.md).
 
-The [radio flasher for macOS](downloads/AirX-radio-mac.zip), [firmware binaries](firmware/), [build report](BUILD_REPORT.md), [offline tuning interface](tools/torque_control/) and [simulation results](modeling/) are included.
+## This stand
+
+As of 24 December 2026. Where another section or file disagrees with this one, this one is right.
+
+| Item | On the rig | What that means |
+|---|---|---|
+| Arming switch (A1) | **Not fitted** | Use the no-switch build. A default Arduino IDE build needs the switch and refuses every run |
+| Pack voltage divider (A3) | pack+ → 47k → A3 → 4.7k → GND | This version assumes 100k/12k: after each restart send `cfg vsense 1` and `cfg gain 1.179`, then compare `status` with a meter. **Low voltage never stops the motor**: use a LiPo alarm |
+| 5 V dividers (MKR A2, XIAO D1) | **Not fitted** | Ignore the `5V DIP` messages (`fault off v5dip`, `fault off xdip`) |
+| Radio | XIAO ESP32-C3 | C6 images won't run on it |
+| BNO055 and LSM6DSOX | Fitted | Deck angle `syaw` = -30°, measured by hand |
+
+**What to flash**
+
+| Board | Use |
+|---|---|
+| MKR Zero | `firmware/mkr-stand-no-switch/mkr_stand_arduino.ino.bin` (stand-3.4.3-nolv-extkill) |
+| Stand XIAO | Build `xiao_bridge/xiao_bridge.ino`. The images in `firmware/xiao-*` and `downloads/AirX-radio-mac.zip` are **older** and lack the current panel |
+| Ground XIAO | Build `xiao_ground/xiao_ground.ino` |
+
+**Defaults:** a lost link stops the motor (1 s on the MKR, 0.8 s without the panel). **Switching browser tabs does not stop it**; closing or reloading
+the panel does. Vanes may move up to 40°. **Have a way to cut motor power by hand** before every powered run.
+
+### USB ground station (second XIAO ESP32C3)
+
+```
+stand (MKR + XIAO)  ~~ Wi-Fi ~~  ground XIAO  -- USB --  laptop (its own Wi-Fi stays on the internet)
+```
+
+The laptop has no wire to the stand, so the stand's 5 V can't flow back into its USB port. **Wire nothing from the ground XIAO to the stand,**
+not even GND. The stand's XIAO needs no new firmware.
+
+1. Fit the U.FL antenna to the second XIAO. Flash `xiao_ground/xiao_ground.ino` (board XIAO_ESP32C3, USB CDC On Boot: Enabled).
+2. Disconnect phones and laptops from `EDF-STAND`: it takes one device, and that is now the ground XIAO.
+3. Run `python3 host/ground_station.py`. The panel opens at http://localhost:8080. `--log run.log` also saves every line.
+
+- **What stops the motor:** closing the panel, ending the program, laptop sleep or pulling USB (STOP after about 1 s), and losing the radio link
+  (the MKR's own 1 s timeout). `cfg hb 0` and `fault off link` are refused here.
+- **While the link is down** commands are refused, not queued. If one was sent just before the link died, the ground XIAO restarts to discard it.
+- **Only this panel can send commands.** Other web pages open on the laptop are refused.
+- **Not carried over:** the stand XIAO's own 5 V reading and boot messages.
+- **Without the program:** any serial terminal shows the telemetry. Runs need `hb` sent 5 times a second. `gnd` shows the link status.
+- If you change the Wi-Fi name or password in `xiao_bridge.ino`, change it in `xiao_ground.ino` too.
 
 The earlier firmware history and operating reference follow.
 
@@ -10,7 +52,7 @@ The earlier firmware history and operating reference follow.
 
 Steps the ESC throttle on **A5** from **5 % to 10 % duty** (1000 → 2000 µs at 50 Hz) and holds **1 s at each level**. It's driven from a laptop over the XIAO ESP32C6 link.
 
-**Status:** written against `firmware_wiring_handoff.md` (6 Dec 2026). It has been syntax-checked only and has **not been run on hardware**. Do the first run with the prop/fan restrained, the arming switch in reach, and the ARM plug as the real kill.
+**Status:** written against `firmware_wiring_handoff.md` (6 Dec 2026). It has since been run on the stand at low throttle. Do the first run with the prop/fan restrained, the arming switch in reach, and the ARM plug as the real kill.
 
 ## Files
 
@@ -54,7 +96,7 @@ Join **EDF-STAND** and open **http://192.168.4.1**. The panel has:
 - a big STOP button (also the **Space** or **Esc** key), plus ON, Start sweep, OFF and Status;
 - a slider to hold one level, the sweep settings, a log of every MKR event, and a box for raw commands.
 
-Safety: the page polls the XIAO 5 times a second, and the XIAO turns those polls into heartbeats for the MKR. If the polls stop for 0.8 s (tab closed or hidden, laptop asleep, Wi-Fi dropped), the XIAO sends STOP. The page also sends STOP itself when it's hidden or closed during a run. Keep the tab visible while running. The browser panel doesn't save a CSV; use `stand_host.py` when you need a log file. The two can't run at once from two devices, because the network takes one device at a time.
+Safety: the page polls the XIAO 5 times a second, and the XIAO turns those polls into heartbeats for the MKR. If the polls stop for 0.8 s (tab closed, laptop asleep, Wi-Fi dropped), the XIAO sends STOP. The page also sends STOP itself when it's closed during a run. Switching tabs on a laptop doesn't stop it. The browser panel doesn't save a CSV; use `stand_host.py` when you need a log file. The two can't run at once from two devices, because the network takes one device at a time.
 
 ## Height hold on the rail (Z-hold, throttle only)
 
@@ -273,12 +315,7 @@ The log is a CSV with one row per line from the MKR:
 
 ## Safety behaviour
 
-**Checks are OFF by default** (`SAFETY_CHECKS 0` in the MKR sketch, `STOP_ON_LINK_LOSS 0` in the XIAO sketch), for a plain ESC → EDF stand test:
-- no arming-switch check;
-- no heartbeat timeout;
-- no automatic STOP when the panel or Wi-Fi goes away.
-
-A sweep still ends by itself at 1000 µs, but **a Hold runs until you press STOP**, and so does a sweep if the laptop dies mid-run. Keep the ARM plug in reach. Set both switches to 1 to restore everything listed below.
+**Checks are ON by default** (`SAFETY_CHECKS 1` in the MKR sketch, `STOP_ON_LINK_LOSS 1` in the XIAO sketch). The arming switch check is left out of the no-switch build.
 
 With checks ON:
 
@@ -286,7 +323,7 @@ With checks ON:
 - **Pulse width:** hard-clamped to 1000–2000 µs whatever the config says. Changes land on a PWM frame boundary through the buffered CCB register.
 - **Before a run** (`sweep` or `hold`), all of these must be true:
   - pulses have been on at 1000 µs for at least 3 s;
-  - the arming switch (A1) is ON **and** has been seen OFF since boot.
+  - the arming switch (A1) is ON **and** has been seen OFF since boot (not in the no-switch build).
 - **During a run**, it drops to 1000 µs if:
   - there's no line from the host for 1 s (heartbeat; the script sends `hb` every 200 ms);
   - the arming switch goes OFF.
@@ -637,4 +674,4 @@ including the history the XIAO replays to a new page. The full CSV / raw log sti
 | `link` | heartbeat abort: stops the motor if the panel / Wi-Fi is quiet for 1 s (`cfg hb`) | **abort** |
 
 `fault` lists them; `fault off all` / `fault on all` switch the messages only; link changes only when named (the
-panel asks before switching it on). Off by default on this build (SAFETY_CHECKS 0).
+panel asks before switching it on). On by default.

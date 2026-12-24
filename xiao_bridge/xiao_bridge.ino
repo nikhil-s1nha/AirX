@@ -596,11 +596,10 @@ input[type=number]{width:90px}input[type=range]{flex:1;min-width:160px;padding:0
   <label title="Stops the motor if the panel / Wi-Fi goes quiet for 1 s"><input type="checkbox" data-f="link">link timeout</label>
   <span class="note" id="fstate"></span>
  </div>
- <p class="note">Command <b>override tilt</b> (or lv, arm, imu, model, late; several at once is fine): the next run, or the one going now, ignores
- just those faults, once. STOP, OFF, losing Wi-Fi and closing this page always stop the motor. <b>override off</b> cancels it.</p>
+ <p class="note">STOP, OFF, losing Wi-Fi and closing this page always stop the motor.</p>
  <div id="log"></div>
  <div class="row" style="margin-top:8px">
-  <input id="raw" placeholder="raw command, e.g. override tilt" style="flex:1">
+  <input id="raw" placeholder="raw command, e.g. status" style="flex:1">
   <button id="rawb">Send</button>
  </div>
 </section>
@@ -2760,7 +2759,7 @@ static void wifiLoop() {
     web_seen = false;
 #if STOP_ON_LINK_LOSS
     mkrStop();
-    xiaoEvent("# browser panel lost -> STOP sent (always: override does not cover it)");
+    xiaoEvent("# browser panel lost -> STOP sent");
 #endif
   }
 
