@@ -133,7 +133,8 @@ AirX tuner      port {cfg['port']}
                              "--rest", cfg["rest"]] + (["--vanehz", int(cfg["vanehz"])] if cfg["vanehz"] else []))
         elif choice == "7":
             axes = ask("axes (x = V2/V4 leans, y = V1/V3 leans)", "x,y")
-            run(commission, [cfg["port"], "--guided", "--axes", axes, "--holds", ask("thrust points, Hold %", f"{cfg['hold']:g},8,9"),
+            pd = ask("D while P is being raised (0 = none, 0.05 = a hair)", "0.05")
+            run(commission, [cfg["port"], "--guided", "--p-phase-d", pd, "--axes", axes, "--holds", ask("thrust points, Hold %", f"{cfg['hold']:g},8,9"),
                              "--target", cfg["target"], "--lpf", cfg["lpf"], "--rest", cfg["rest"]]
                 + (["--vanehz", int(cfg["vanehz"])] if cfg["vanehz"] else []))
         else:

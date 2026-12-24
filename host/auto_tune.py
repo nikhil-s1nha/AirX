@@ -620,7 +620,7 @@ class Rig:
 
     def set_params(self, p):
         a = self.args
-        if not (0 < p["tkpy"] <= a.max_kp and 0.05 <= p["tkdy"] <= a.max_kd
+        if not (0 < p["tkpy"] <= a.max_kp and 0.0 <= p["tkdy"] <= a.max_kd
                 and a.lpf_min <= p["sglpf"] <= a.lpf_max):
             raise LinkError(f"refusing out-of-bounds gains {p}")
         self.stab_off()

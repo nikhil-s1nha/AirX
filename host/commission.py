@@ -124,7 +124,7 @@ class Commission:
         row = dict(trial=n, label=label, axis=axis, hold=hold, kp=kp, kd=kd, calm=int(calm(m)), **m, **fw)
         self.rows.append(row)
         print(f"    shake-before {m['idle_sd']}  held {m['hold_mean']} +/- {m['hold_sd']} (wobble {m['hold_wob']})  ring {m['ring']}  "
-              f"chatter {m['vane_hf']}  at cap {m['sat']}  -> {'CALM' if row['calm'] else 'NOT CALM'} {m['flag'] or ''}")
+              f"chatter {m['vane_hf']}  at cap {m['sat']}" + ("" if a.guided else f"  -> {'CALM' if row['calm'] else 'NOT CALM'} {m['flag'] or ''}"))
         with open(os.path.join(self.out, "results.csv"), "w", newline="") as f:
             cols = sorted({k for r in self.rows for k in r})
             w = csv.DictWriter(f, fieldnames=cols)
@@ -166,7 +166,13 @@ class Commission:
         if not yes("Is the A3 pack divider (47k / 4.7k) fitted and wired?"):
             self.gate("pack sensor calibrated", "SKIPPED", "no divider yet: nothing watches the battery")
             return
-        lk.cmd("cfg vsense 1", r"pack sense")
+        try:
+            lk.cmd("cfg vsense 1", r"pack sense")
+        except at.LinkError as e:
+            if not lk.alive:
+                raise
+            self.gate("pack sensor calibrated", "FAIL", f"no answer to cfg vsense 1 ({e}); continuing without it")
+            return
         time.sleep(0.2 if self.rig.sim else 1.5)
         raw = lk.pack_mv
         if not raw:
@@ -277,28 +283,26 @@ class Commission:
         return kp, kd
 
     def judge(self, row):
-        """You watch the stand; the numbers are only a hint. Returns c / b / o / q."""
-        hint = "numbers say " + ("calm" if row["calm"] else "NOT calm")
+        """You watch the stand and decide. The script gives no verdict here, only the numbers."""
         while True:
-            got = input(f"    what did you see?  [c] calm   [b] barely oscillating   [o] oscillating a lot   [q] stop   ({hint}) > ").strip().lower()[:1]
+            got = input("    what did you see?  [c] calm / smooth   [b] barely oscillating   [o] oscillating a lot   [q] stop > ").strip().lower()[:1]
             if got in ("c", "b", "o", "q"):
                 return got
-            if got == "":
-                return "c" if row["calm"] else "o"
 
     def guided_axis(self, axis):
-        """Your method: raise P until it is barely oscillating (back off if it is wild), then raise D to smooth it."""
+        """Your method: P up with D (almost) off until it barely oscillates, then raise D to smooth it, then back P off."""
         a = self.args
-        hold = a.holds[0]
+        hold, d0 = a.holds[0], a.p_phase_d
         print(f"\n== 4. Guided tuning: {AXES[axis][1]} at Hold {hold:g} %")
-        print("  Watch the stand during each run. Raise P until it BARELY oscillates; if it is wild, P goes back down between")
-        print("  the last calm P and that one. Then D is raised until it smooths out. 'Reaching' = held keeps rising with P.")
-        ratio = a.dratio
-        lo, hi, kp, tries = None, None, 3.0, 0
+        print(f"  Step 1: D is held at {d0:g} while P goes up. Watch the stand; say when it BARELY oscillates.")
+        print("  If it is wild, P goes back down between the last good P and that one.")
+        print("  Step 2: with P frozen there, D goes up until it smooths out. Step 3: P is backed off a little for margin.")
+        print("  Numbers to look at each run: shake-before (stand shaking before the lean), wobble (shaking while held), ring (after the return).")
+        lo, hi, kp, tries = None, None, 2.0, 0
         barely = None
         while barely is None and tries < 14:
             tries += 1
-            m, row = self.run("guided P", axis, hold, kp, round(ratio * kp, 3))
+            m, row = self.run("guided P", axis, hold, kp, d0)
             j = self.judge(row)
             if j == "q":
                 return None
@@ -312,16 +316,16 @@ class Commission:
                 kp = round(hi * 0.8, 2) if lo is None else round((lo + hi) / 2, 2)
             if barely is None and lo is not None and hi is not None and hi - lo < 0.4:
                 barely = hi
-                print(f"  P {lo:g} calm and P {hi:g} wild: taking P {hi:g} as the barely-oscillating point")
+                print(f"  P {lo:g} was fine and P {hi:g} was wild: taking P {hi:g} as the barely-oscillating point")
             if kp > 20:
                 self.notes.append(f"{axis.upper()}: no oscillation up to P 20")
                 return None
         if barely is None:
             print("  no barely-oscillating point found")
             return None
-        print(f"\n  P {barely:g} is where it barely oscillates. Now D.")
-        kd, best_kd = round(ratio * barely, 3), None
-        for _ in range(6):
+        print(f"\n  P {barely:g} barely oscillates with D {d0:g}. Now D goes up with P frozen.")
+        kd, prev, best_kd = max(0.1, round(d0 * 1.4, 3)), d0, None
+        for step in range(9):
             m, row = self.run("guided D", axis, hold, barely, kd)
             j = self.judge(row)
             if j == "q":
@@ -329,21 +333,19 @@ class Commission:
             if j == "c":
                 best_kd = kd
                 break
-            if j == "o" and best_kd is None and kd > ratio * barely * 1.3:
-                print("  more D made it worse; stopping the D increase")
-                kd = round(kd / 1.4, 3)
-                best_kd = kd
+            if j == "o" and step > 0:
+                print(f"  more D made it worse: going back to D {prev:g}")
+                best_kd = prev
                 break
-            kd = round(kd * 1.4, 3)
+            prev, kd = kd, round(kd * 1.4, 3)
         if best_kd is None:
-            self.gate(f"{axis.upper()} smoothed by D", "FAIL", f"still oscillating at P {barely:g}, D {kd:g}")
+            self.gate(f"{axis.upper()} smoothed by D", "FAIL", f"still oscillating at P {barely:g}, D {prev:g}")
             return None
         back = float(ask("back P off by what percent for margin", 10)) / 100.0
         kp_final = round(barely * (1 - back), 2)
-        kd_final = round(best_kd * (1 - back / 2), 3)
-        self.gains[axis] = dict(kp=kp_final, kd=kd_final, barely_P=barely, smooth_D=best_kd, edge_hold=hold)
-        self.gate(f"{axis.upper()} gains chosen with you", "PASS", f"barely P {barely:g}, smooth D {best_kd:g}; using P {kp_final:g}, D {kd_final:g}")
-        return kp_final, kd_final
+        self.gains[axis] = dict(kp=kp_final, kd=best_kd, barely_P=barely, smooth_D=best_kd, edge_hold=hold)
+        self.gate(f"{axis.upper()} gains chosen with you", "PASS", f"barely P {barely:g}, smooth D {best_kd:g}; using P {kp_final:g}, D {best_kd:g}")
+        return kp_final, best_kd
 
     def verify_axis(self, axis):
         a = self.args
@@ -408,6 +410,7 @@ def main():
     ap.add_argument("port", nargs="?", default=S.PORT)
     ap.add_argument("--rig", choices=("spring", "free"), default="spring")
     ap.add_argument("--holds", default="7.25,8,9", help="thrust points, Hold %%, comma separated")
+    ap.add_argument("--p-phase-d", type=float, default=0.05, help="guided mode: D while P is being raised (0 = none)")
     ap.add_argument("--start-p", type=float, default=0.0, help="skip edge-search steps below this P")
     ap.add_argument("--guided", action="store_true", help="you judge each run (calm / barely oscillating / wild) and it follows your P-then-D method")
     ap.add_argument("--quick", action="store_true", help="only the first Hold")
