@@ -4,7 +4,7 @@
 // ESC throttle : A5 / PA06, TCC1 WO[0] (mux E), 50 Hz default, 1000–2000 µs
 // Vanes        : V1 D4 PB10, V2 D5 PB11, V3 D2 PA10, V4 D3 PA11 on TCC0 (mux F); servo test, see "vanes"
 // Arm switch   : A1, INPUT_PULLUP, low = ON (needs a high->low edge after boot)
-// Pack voltage : A3, divider 100k/12k
+// Pack voltage : A3, divider 47k/4.7k
 // Status LED   : D6
 // Command links: USB (Serial) and Serial1 @ 921600 (XIAO ESP32C6), both active
 //
@@ -57,7 +57,7 @@ static const uint32_t TICKS_PER_US    = 3;      // GCLK4 = 48 MHz / 16
 static const uint16_t THR_FLOOR_US    = 1000;   // 5 %  (disarm / motor stopped)
 static const uint16_t THR_CEIL_US     = 2000;   // 10 % (full throttle)
 static const uint16_t VANE_NEUTRAL_US = 1500;
-static const float    VDIV_RATIO      = 12.0f / 112.0f;
+static const float    VDIV_RATIO      = 4.7f / 51.7f;   // 47k top / 4.7k bottom: 25.2 V -> 2.29 V
 static const float    V5_RATIO        = 6.8f / 16.8f;   // VIN -> 10k -> A2 -> 6.8k -> GND
 static const uint32_t V5_DIP_MV       = 4500;           // log a "5V DIP" event below this
 static const uint32_t LINK_BAUD       = 921600;

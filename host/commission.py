@@ -10,8 +10,8 @@ What it does, in order (each stage prints PASS / FAIL / SKIPPED and the report s
   1. Preflight   link, IMU stable for 10 s, gyro zero, battery.
   2. Pack sensor (if the A3 divider is fitted) enable it and calibrate it against your meter.
   3. Thrust      (if you have a scale) spin up at each Hold, you type the scale reading, it compares the model.
-  4. Edges       per axis (X: V2/V4 leans, Y: V1/V3 leans) at the highest thrust: raise P (D = 0.085 * P) until the stand
-                 stops being calm, confirm the failure once, then take 65 % of the failing P.
+  4. Edges       per axis (X: V2/V4 leans, Y: V1/V3 leans) at the highest thrust: raise P (D starts at 0.085 * P); when a run stops
+                 being calm, raise D (x1.5, then x2.2) first; if no D calms it, that P is the edge. Take 65 % of it.
   5. Verify      the chosen gains, twice at every thrust. Must be calm and repeat within 0.7 deg.
   6. Report      report.md, gains.json, results.csv; the cfg lines, and a pass/fail list.
 
@@ -141,7 +141,7 @@ class Commission:
     def pack_stage(self):
         print("\n== 2. Pack sensor")
         lk, a = self.rig.link, self.args
-        if not yes("Is the A3 pack divider (100k / 12k) fitted and wired?"):
+        if not yes("Is the A3 pack divider (47k / 4.7k) fitted and wired?"):
             self.gate("pack sensor calibrated", "SKIPPED", "no divider yet: nothing watches the battery")
             return
         lk.cmd("cfg vsense 1", r"pack sense")
@@ -203,28 +203,31 @@ class Commission:
                   "ratios " + ", ".join(f"{r['hold']:g}%: {r['ratio']:.2f}" for r in self.thrust_rows if r["ratio"]))
 
     def edge(self, axis, hold):
-        """Raise P until a run is not calm (and stays not calm on one repeat). Returns (last_pass, first_fail)."""
+        """Raise P; when a run stops being calm, raise D (x1.5, then x2.2) before giving up on that P.
+        Returns (last calm P, its D/P ratio, first P where no D helped)."""
         a = self.args
+        ratio = a.dratio
         last_pass = fail = None
         for kp in LADDER:
-            kd = round(a.dratio * kp, 3)
-            m, row = self.run("edge", axis, hold, kp, kd)
-            ok = row["calm"]
-            if not ok and not m.get("flag", "").startswith("aborted"):
-                m2, row2 = self.run("edge confirm", axis, hold, kp, kd)
-                ok = row2["calm"]
+            ok = False
+            for mult in (1.0, 1.5, 2.2):
+                r = min(ratio * mult, 0.25)
+                m, row = self.run("edge" if mult == 1.0 else f"edge, D x{mult:g}", axis, hold, kp, round(r * kp, 3))
+                if m.get("flag", "").startswith("aborted"):
+                    break
+                if row["calm"]:
+                    ok, ratio = True, r
+                    break
             if ok:
                 last_pass = kp
             else:
                 fail = kp
                 break
-            if m.get("flag", "").startswith("aborted"):
-                fail = kp
-                break
         if last_pass is None and fail == LADDER[0]:
-            m, row = self.run("edge low", axis, hold, 1.5, round(a.dratio * 1.5, 3))
+            m, row = self.run("edge low", axis, hold, 1.5, round(ratio * 1.5, 3))
             if row["calm"]:
                 last_pass = 1.5
+        self.edge_ratio = ratio
         return last_pass, fail
 
     def tune_axis(self, axis):
@@ -241,7 +244,7 @@ class Commission:
                               f"edge is above that; used 80 % of it")
         else:
             kp = round(min(0.65 * fail, last_pass), 2)
-        kd = round(a.dratio * kp, 3)
+        kd = round(self.edge_ratio * kp, 3)
         print(f"  Hold {hold:g} %: calm up to P {last_pass}, fails at {fail}: take P {kp}, D {kd}")
         self.gate(f"{axis.upper()} axis has a calm gain", "PASS", f"edge: calm P {last_pass}, fails {fail}; chosen P {kp}, D {kd}")
         self.gains[axis] = dict(kp=kp, kd=kd, edge_pass=last_pass, edge_fail=fail, edge_hold=hold)
@@ -314,7 +317,7 @@ def main():
     ap.add_argument("--axes", default="x,y")
     ap.add_argument("--target", type=float, default=S.TARGET)
     ap.add_argument("--lpf", type=float, default=20.0)
-    ap.add_argument("--dratio", type=float, default=0.085, help="D = this * P (0.0867 was calm on the stand)")
+    ap.add_argument("--dratio", type=float, default=0.085, help="starting D/P ratio (0.0867 was calm on the stand); D is raised from here when a run is not calm")
     ap.add_argument("--rest", type=float, default=60.0)
     ap.add_argument("--cells", type=int, default=6)
     ap.add_argument("--min-cell", type=float, default=3.7, help="pause for a battery swap below this V/cell")
