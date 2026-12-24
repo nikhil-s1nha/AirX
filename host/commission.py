@@ -94,7 +94,7 @@ class Commission:
         gains, so it is repeated; after 3 refusals in a row, or 5 in the whole run, the run stops."""
         for attempt in range(3):
             m, row = self._run_once(label if attempt == 0 else f"{label} (retry {attempt})", axis, hold, kp, kd)
-            if m.get("flag") != "refused":
+            if "refused" not in m.get("flag", ""):
                 self.refused_streak = 0
                 return m, row
             self.refused_total = getattr(self, "refused_total", 0) + 1

@@ -646,6 +646,12 @@ class Rig:
                      for t, ty, tgx, tx, tgy in lk.a]
             b_rec = [(t, va, vb, al) for t, va, vb, al, _ in lk.b]
         m = analyze(a_rec, b_rec, a.target, a.abort_lean)
+        dropped = [t for t in ev if "stand link LOST" in t or "STOP NOT DELIVERED" in t]
+        if dropped:
+            # the radio dropped during this trial: whatever the data shows says nothing about the gains
+            m["flag"] = "refused"
+            fw["note"] = "radio link dropped during the trial"
+            tripped = ""
         if tripped:
             m["flag"] = (m["flag"] + "," if m["flag"] else "") + "aborted"
             m["cost"] = max(m["cost"], BAD_COST / 10)
