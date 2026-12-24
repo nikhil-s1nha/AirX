@@ -90,6 +90,21 @@ class Commission:
             input(f"\n  {self.spins} spin-ups done. No pack sensor, so swap or check the battery, then press Enter ")
 
     def run(self, label, axis, hold, kp, kd):
+        """One trial. A trial that was refused (usually the radio link dropping at spool-up) says nothing about the
+        gains, so it is repeated; after 3 refusals in a row, or 5 in the whole run, the run stops."""
+        for attempt in range(3):
+            m, row = self._run_once(label if attempt == 0 else f"{label} (retry {attempt})", axis, hold, kp, kd)
+            if m.get("flag") != "refused":
+                self.refused_streak = 0
+                return m, row
+            self.refused_total = getattr(self, "refused_total", 0) + 1
+            print("    refused by the stand (not the gains' fault): repeating this setting")
+            if self.refused_total >= 5:
+                break
+        raise at.LinkError("the stand keeps refusing or dropping the link at spool-up (5 failed trials). Check the battery, "
+                           "the ESC/BEC supply and the radio before running again; the gains were not judged on these")
+
+    def _run_once(self, label, axis, hold, kp, kd):
         a, rig = self.args, self.rig
         self.battery_break()
         a.direction, a.hold = AXES[axis][0], hold
@@ -219,7 +234,7 @@ class Commission:
         a = self.args
         ratio = a.dratio
         last_pass = fail = None
-        for kp in LADDER:
+        for kp in [k for k in LADDER if k >= a.start_p]:
             ok = False
             for mult in (1.0, 1.5, 2.2):
                 r = min(ratio * mult, 0.25)
@@ -393,6 +408,7 @@ def main():
     ap.add_argument("port", nargs="?", default=S.PORT)
     ap.add_argument("--rig", choices=("spring", "free"), default="spring")
     ap.add_argument("--holds", default="7.25,8,9", help="thrust points, Hold %%, comma separated")
+    ap.add_argument("--start-p", type=float, default=0.0, help="skip edge-search steps below this P")
     ap.add_argument("--guided", action="store_true", help="you judge each run (calm / barely oscillating / wild) and it follows your P-then-D method")
     ap.add_argument("--quick", action="store_true", help="only the first Hold")
     ap.add_argument("--axes", default="x,y")

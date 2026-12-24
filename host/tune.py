@@ -128,7 +128,8 @@ AirX tuner      port {cfg['port']}
         elif choice == "6":
             rig = ask("rig: spring (the stand) or free (no spring)", "spring")
             holds = ask("thrust points, Hold %", "7.25,8,9")
-            run(commission, [cfg["port"], "--rig", rig, "--holds", holds, "--target", cfg["target"], "--lpf", cfg["lpf"],
+            startp = ask("start the P search at (3 = from the beginning)", "3")
+            run(commission, [cfg["port"], "--rig", rig, "--holds", holds, "--start-p", startp, "--target", cfg["target"], "--lpf", cfg["lpf"],
                              "--rest", cfg["rest"]] + (["--vanehz", int(cfg["vanehz"])] if cfg["vanehz"] else []))
         elif choice == "7":
             axes = ask("axes (x = V2/V4 leans, y = V1/V3 leans)", "x,y")
