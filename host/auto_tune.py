@@ -177,7 +177,7 @@ class Mirror:
     ALLOWED = {"stop", "off", "stab off", "gnd", "status", "\x03"}
 
     def __init__(self, link, port):
-        self.link, self.clients = link, []
+        self.link, self.clients, self.closed = link, [], False
         self.srv = socket.socket()
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.srv.bind(("127.0.0.1", port))
@@ -185,10 +185,13 @@ class Mirror:
         threading.Thread(target=self._accept, daemon=True).start()
 
     def _accept(self):
-        while self.link.alive:
+        while not self.closed:
             try:
                 c, _ = self.srv.accept()
             except OSError:
+                return
+            if self.closed:
+                c.close()
                 return
             c.settimeout(0.2)
             self.clients.append(c)
@@ -196,7 +199,7 @@ class Mirror:
 
     def _from_client(self, c):
         buf = b""
-        while self.link.alive and c in self.clients:
+        while not self.closed and self.link.alive and c in self.clients:
             try:
                 d = c.recv(1024)
             except socket.timeout:
@@ -216,6 +219,20 @@ class Mirror:
                         pass
         if c in self.clients:
             self.clients.remove(c)
+
+    def close(self):
+        """Free the port at the end of a run, so the next run's mirror can bind it and the plotter reconnects."""
+        self.closed = True
+        for c in list(self.clients):
+            try:
+                c.close()
+            except OSError:
+                pass
+        self.clients.clear()
+        try:
+            self.srv.close()
+        except OSError:
+            pass
 
     def forward(self, data):
         for c in list(self.clients):
@@ -318,6 +335,8 @@ class Link:
 
     def close(self):
         self.alive = False
+        if getattr(self, "mirror", None):
+            self.mirror.close()
         time.sleep(0.25)
         try:
             (self.sock or self.ser).close()
