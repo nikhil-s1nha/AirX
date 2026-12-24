@@ -153,8 +153,13 @@ AirX tuner      port {cfg['port']}
             yg = ask("Y gains (Y has not been tuned; same as X by default)", xg)
             run(commission, [cfg["port"], "--hover", secs, "--hover-x", xg, "--hover-y", yg, "--holds", f"{cfg['hold']:g}",
                              "--lpf", cfg["lpf"], "--rest", cfg["rest"]] + (["--vanehz", int(cfg["vanehz"])] if cfg["vanehz"] else []))
+        elif choice == "10":
+            lst = ask("P/D pairs", "p6.75 d0.585, p5 d0.5, p4 d0.4, p5 d0.7, p6.75 d0.4")
+            secs = ask("seconds per hover", "8")
+            run(commission, [cfg["port"], "--hover-sweep", lst, "--hover", secs, "--holds", f"{cfg['hold']:g}",
+                             "--lpf", cfg["lpf"], "--rest", cfg["rest"]] + (["--vanehz", int(cfg["vanehz"])] if cfg["vanehz"] else []))
         else:
-            print("  type 1-9 or q")
+            print("  type 1-10 or q")
 
 
 if __name__ == "__main__":
