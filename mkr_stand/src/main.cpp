@@ -61,7 +61,11 @@ static const float    VDIV_RATIO      = 12.0f / 112.0f;
 static const float    V5_RATIO        = 6.8f / 16.8f;   // VIN -> 10k -> A2 -> 6.8k -> GND
 static const uint32_t V5_DIP_MV       = 4500;           // log a "5V DIP" event below this
 static const uint32_t LINK_BAUD       = 921600;
+#if SAFETY_CHECKS && !REQUIRE_ARM_SWITCH
+#define FW_VERSION "stand-3.4.1-leancheck-extkill"
+#else
 #define FW_VERSION "stand-3.4.1-leancheck"   // shown at boot and by status
+#endif
 
 #define PIN_ARM  A1
 #define PIN_VBAT A3
@@ -1857,7 +1861,9 @@ static const char *leanCheckBlock() {
   if (!torque_bias_ok || torque_bias_lsm != scfg.lsm || !vanes_on) return "gyro/vanes not ready";
   if (!cfg.vsense || cfg.lv_mv < 19800 || !vpack_plausible() || vpack_v * 1000.0f < cfg.lv_mv)
     return "check 6S pack reading and low-voltage protection";
-  if (!cfg.hb_ms || cfg.hb_ms > 1000 || !a1_seen_high || !a1_low) return "check A1 arm switch and heartbeat";
+  const char *why = nullptr;
+  if (!canRun(&why)) return why;  // Use the same arming profile as Hold.
+  if (!cfg.hb_ms || cfg.hb_ms > 1000) return "check heartbeat";
   if (!booster::finite(torque_thrust_N) || torque_thrust_N < torque_cfg.minThrust || torque_result.lowThrust)
     return "Hold below model range";
   return nullptr;
