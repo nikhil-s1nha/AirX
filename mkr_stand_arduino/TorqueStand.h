@@ -7,7 +7,7 @@ enum Mode { Legacy=0,Physics=1,Lookup=2 };
 struct Params {
   float kpx=6.75f,kdx=.585f,kpy=1.0f,kdy=.5f,kdz=.005f;
   float koffx=0.0f,koffy=0.0f; // constant torque offset N.m toward +tilt (stand only: cancels the stand's restoring torque; 0 = off)
-  float kffx=0.0f,kffy=0.0f;   // feedforward N.m/rad: extra torque in proportion to the commanded lean (0 = off)
+  float kffx=2.1f,kffy=0.0f;   // feedforward N.m/rad: extra torque in proportion to the commanded lean (0 = off). X 2.1 from the stand leanchecks; Y untuned
   float L=.170f,radius=.0215f,rho=1.225f,area=.00105f,slope=2.46f,eta=.9f;
   float vref=47.5f,tref=14.2f,minThrust=.5f,maxThrust=60.0f;
   float angleLimit=40.0f,linearLimit=45.0f,motorTau=.12f,previewThrust=14.2f;
