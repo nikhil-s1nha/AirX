@@ -342,7 +342,7 @@ class Commission:
         lk.clear_telemetry()
         mark = lk.mark()
         lk.cmd(f"thold {tgt:g}", r"^# THOLD START", 3.0)
-        t0, hold_t, landing, why = time.monotonic(), None, False, ""
+        t0, hold_t, landing, why, land_t = time.monotonic(), None, False, "", 0.0
         limit = 0.6 if rig.sim else seconds + 45
         while time.monotonic() - t0 < limit:
             if not lk.alive:
@@ -356,8 +356,11 @@ class Commission:
                 break
             if hold_t and not landing and time.monotonic() - hold_t > seconds:
                 lk.send("land")
-                landing = True
+                landing, land_t = True, time.monotonic()
             if landing and lk.state in ("IDLE", "OFF"):
+                break
+            if landing and time.monotonic() - land_t > 5.0:
+                print("  the firmware's landing did not finish in 5 s (the ToF reads above its landing threshold on the stand's feet): cutting the motor")
                 break
             time.sleep(0.05)
         with lk.lock:
@@ -668,7 +671,7 @@ def main():
     ap.add_argument("--zhover", type=float, help="hold a height with the ToF controller for this many seconds (needs --zstop)")
     ap.add_argument("--zstop", type=float, default=300.0, help="height of the stand's hard stop in mm above the ToF zero")
     ap.add_argument("--ztarget", type=float, default=0.0, help="height target in mm (default: 100 mm below the stop)")
-    ap.add_argument("--zmax-us", type=float, default=1750.0, help="highest throttle the height hold may use, us")
+    ap.add_argument("--zmax-us", type=float, default=1850.0, help="highest throttle the height hold may use, us")
     ap.add_argument("--hover-sweep", help="run the hover once per P/D pair and rank them by how still the stand stayed, e.g. 'p5 d0.5, p4 d0.4'")
     ap.add_argument("--hover-relative", dest="hover_abs", action="store_false", help="hover about the pose the stand levels to; the default is absolute 0 (true vertical from the gravity vector)")
     ap.add_argument("--hover-ox", type=float, default=0.0, help="constant X torque offset for the hover, N.m toward +tilt (stand only)")
