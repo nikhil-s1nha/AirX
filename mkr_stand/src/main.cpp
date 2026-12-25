@@ -405,7 +405,7 @@ static void vanesSet(bool on) {
 }
 
 // Watchdog: GCLK2 = OSCULP32K / 32 = 1024 Hz, 256 cycles = 250 ms.
-static void wdtInit() {
+static void wdtInit(uint8_t per = WDT_CONFIG_PER_256_Val) {
   GCLK->GENDIV.reg = GCLK_GENDIV_ID(2) | GCLK_GENDIV_DIV(4);
   while (GCLK->STATUS.bit.SYNCBUSY) {}
   GCLK->GENCTRL.reg = GCLK_GENCTRL_ID(2) | GCLK_GENCTRL_GENEN |
@@ -415,7 +415,7 @@ static void wdtInit() {
   while (GCLK->STATUS.bit.SYNCBUSY) {}
   WDT->CTRL.reg = 0;
   while (WDT->STATUS.bit.SYNCBUSY) {}
-  WDT->CONFIG.reg = WDT_CONFIG_PER_256;
+  WDT->CONFIG.reg = WDT_CONFIG_PER(per);
   WDT->CTRL.reg = WDT_CTRL_ENABLE;
   while (WDT->STATUS.bit.SYNCBUSY) {}
   wdt_on = true;
@@ -2501,8 +2501,40 @@ static bool tofStart(int i, uint8_t to) {        // a single sensor is at 0x29 r
   (void)i; (void)to; return false;
 #endif
 }
+// A sensor that was mid-transfer when the MKR reset (a reflash, a brownout) can hold SDA low for good, and the core's
+// Wire has no timeout: the next call then blocks forever. Standard recovery: up to 9 clocks on SCL until SDA is
+// released, then a STOP. Returns false if SDA or SCL is still held low (a short, or a sensor that is wedged).
+static bool i2cRecover(bool *was_stuck = nullptr) {
+  Wire.end();
+  pinMode(PIN_WIRE_SDA, INPUT_PULLUP); pinMode(PIN_WIRE_SCL, INPUT_PULLUP);
+  delayMicroseconds(20);
+  const bool stuck = digitalRead(PIN_WIRE_SDA) == LOW || digitalRead(PIN_WIRE_SCL) == LOW;
+  for (int i = 0; i < 9 && digitalRead(PIN_WIRE_SDA) == LOW; i++) {
+    pinMode(PIN_WIRE_SCL, OUTPUT); digitalWrite(PIN_WIRE_SCL, LOW); delayMicroseconds(6);
+    pinMode(PIN_WIRE_SCL, INPUT_PULLUP);                      delayMicroseconds(6);
+  }
+  if (digitalRead(PIN_WIRE_SDA) == HIGH) {                      // STOP: SDA low -> high while SCL is high
+    pinMode(PIN_WIRE_SDA, OUTPUT); digitalWrite(PIN_WIRE_SDA, LOW); delayMicroseconds(6);
+    pinMode(PIN_WIRE_SDA, INPUT_PULLUP);                           delayMicroseconds(6);
+  }
+  const bool ok = digitalRead(PIN_WIRE_SDA) == HIGH && digitalRead(PIN_WIRE_SCL) == HIGH;
+  Wire.begin();
+  Wire.setClock(400000);
+  if (was_stuck) *was_stuck = stuck;
+  return ok;
+}
 static void tofInit() {
   tof_present = 0;
+  {
+    bool was = false;
+    if (!i2cRecover(&was)) {
+      for (int i = 0; i < 2; i++) { tof_st[i] = 9; tof_n[i] = 0; }
+      tof_disp.ok = tof_ctl.ok = false;
+      out("# TOF skipped: the I2C bus is held low (SDA or SCL shorted, or a sensor is wedged). Check the wiring and power-cycle the stand");
+      return;
+    }
+    if (was) out("# I2C bus was stuck low; freed it with clock pulses");
+  }
   // XSHUT is open-drain style: drive LOW to hold a sensor off, release (INPUT) to let the board's own pull-up
   // (2.8 V on most breakouts, not level-shifted) wake it. Never drive it HIGH from the 3.3 V MKR.
   for (int i = 0; i < 2; i++) {
@@ -3595,13 +3627,17 @@ void setup() {
   sd_ok = SD.begin(SDCARD_SS_PIN);       // before the watchdog: can take a while without a card
   pinMode(PIN_BNO_RST, OUTPUT);
   digitalWrite(PIN_BNO_RST, HIGH);
+  wdtInit(WDT_CONFIG_PER_2K_Val);        // 2 s while the sensors start: a stuck I2C bus resets the MKR, it no longer freezes it silent
   imuInit();                             // ~0.8 s (BNO055 reset + boot)
-  tofInit();                             // two VL53L0X (skipped if the bench fin IMU is on 0x29)
+  if (!strcmp(reset_cause, "WDT"))       // the last boot was reset by the watchdog, quite possibly inside the ToF start-up
+    out("# TOF skipped: this boot follows a watchdog reset (a hang in the sensor start-up?). Fix the wiring, then send 'tof init'");
+  else
+    tofInit();                           // two VL53L0X (skipped if the bench fin IMU is on 0x29)
   finInit();                             // bench: BNO055 at 0x29 on a vane, for `lat`
 #if USE_HX711
   hx.begin(0, 1);                        // D0 = DOUT, D1 = SCK
 #endif
-  wdtInit();
+  wdtInit();                             // back to 250 ms for running
 
   a1_raw = digitalRead(PIN_ARM);
   a1_change_ms = millis();
