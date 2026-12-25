@@ -633,6 +633,13 @@ class Rig:
     def zero_gyro(self, tries=6):
         """The firmware refuses unless every gyro axis reads under 5 deg/s, so retry while the stand settles."""
         self.stab_off()
+        # With the pulses off an ESC beeps "no signal" every few seconds and each beep shakes the motor and fails the zero.
+        # Pulses on at 1000 us (motor at zero) let it arm and go quiet.
+        try:
+            self.link.cmd("on", r"^# (ON |already ON)", 3.0)
+            self.sleep(4.0)
+        except LinkError as e:
+            print(f"  note: could not arm the ESC before the gyro zero ({e})")
         for i in range(tries):
             try:
                 self.link.cmd("torque zero", r"^# TZERO ", 8.0)
