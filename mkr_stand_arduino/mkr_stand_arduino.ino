@@ -142,6 +142,8 @@ struct Config {
   uint32_t lvd_mv     = 21800; // pack below this for 1.5 s: controlled descent
   uint32_t lvc_mv     = 20400; // pack below this for 0.5 s: motor cut
   uint32_t lvw_mv     = 22200; // pack below this: warning line
+  uint16_t tg_ceil_mm = 200;   // ToF guard: a sensor reads this far above its pre-run value for 0.1 s: controlled descent
+  uint16_t tg_rate_mms = 500;  // ToF guard: climbing faster than this (and 60 mm up) for 0.1 s: controlled descent
   float    vb_gain   = 1.000f; // DMM calibration of A3
   bool     vsense    = false;  // false = no divider on A3: ignore it (no LV check, thrust model at 22.4 V)
   float    prof_scale = 0.50f; // profile cap: fraction of full thrust. Raise run by run.
@@ -2828,6 +2830,46 @@ static void thTick(uint32_t now) {
   }
 }
 
+// ---- ToF guard: in any running `hold` (leanchecks, hovers, flights) a sensor reading far above where it started,
+// or a fast climb, means the vehicle has left the stand: start the controlled descent (throttle ramps down, attitude loop
+// stays on) instead of letting it climb or cutting it at height. Heights are relative to each sensor's last valid reading
+// before the run (the sensors sit at different distances from the floor). `fault off tof` mutes it. thold/zhold keep their own.
+static int32_t  tg_base[2] = {-1, -1};
+static float    tg_h0 = 0;
+static bool     tg_h0_ok = false, tg_was_run = false, tg_armed = false;
+static uint32_t tg_bad_since = 0;
+static void tgService(uint32_t now) {
+  if (!tof_present) return;
+  if (state != ST_HOLD) {
+    tg_was_run = false; tg_bad_since = 0;
+    for (int i = 0; i < 2; i++) if (tof_st[i] == 0 && now - tof_t[i] < 300) tg_base[i] = tof_mm[i];
+    if (tof_ctl.ok) { tg_h0 = tof_ctl.h; tg_h0_ok = true; }
+    return;
+  }
+  if (!tg_was_run) {
+    tg_was_run = true;
+    tg_armed = tg_base[0] >= 0 || tg_base[1] >= 0;
+    if (!(fault_mute & FM_TOF)) {
+      if (tg_armed) outf("# TOFGUARD armed: base %ld / %ld mm, descent above +%u mm or %u mm/s", (long)tg_base[0], (long)tg_base[1],
+                         (unsigned)cfg.tg_ceil_mm, (unsigned)cfg.tg_rate_mms);
+      else out("# TOFGUARD NOT armed: no valid ToF reading before the run");
+    }
+  }
+  if (!tg_armed || (fault_mute & FM_TOF) || fs_desc) return;
+  float rise = -1e9f; bool any = false;
+  for (int i = 0; i < 2; i++)
+    if (tg_base[i] >= 0 && tof_st[i] == 0 && now - tof_t[i] < 300) { rise = fmaxf(rise, (float)tof_mm[i] - tg_base[i]); any = true; }
+  const char *why = "height";
+  bool bad = any && rise > cfg.tg_ceil_mm;
+  if (!bad && tof_ctl.ok && tg_h0_ok && tof_ctl.v > cfg.tg_rate_mms && tof_ctl.h - tg_h0 > 60) { bad = true; why = "climb rate"; }
+  if (!bad) { tg_bad_since = 0; return; }
+  if (!tg_bad_since) { tg_bad_since = now; return; }
+  if (now - tg_bad_since < 100) return;
+  outf("# TOFGUARD %s: rose %ld mm, climbing %ld mm/s (limits +%u mm, %u mm/s)", why, lroundf(any ? rise : 0), lroundf(tof_ctl.v),
+       (unsigned)cfg.tg_ceil_mm, (unsigned)cfg.tg_rate_mms);
+  flyDescend("ToF guard");
+}
+
 // ------------------------------------------------- fin latency test (bench) --
 // TEMPORARY bench test: a second BNO055 at 0x29 (ADR pin high) taped to one vane measures the time from
 // the command to the vane actually moving. `lat <vane> [step] [repeats]`.
@@ -3227,6 +3269,12 @@ static void cmdCfg(char *k, char *v) {
   } else if (!strcmp(k, "fsrate")) {
     if (n < 20 || n > 1000) { out("# ERR fsrate: 20..1000 us/s"); return; }
     cfg.fs_rate = (uint16_t)n;
+  } else if (!strcmp(k, "tgceil")) {
+    if (n < 80 || n > 3000) { out("# ERR tgceil: 80..3000 mm above the pre-run reading"); return; }
+    cfg.tg_ceil_mm = (uint16_t)n;
+  } else if (!strcmp(k, "tgrate")) {
+    if (n < 100 || n > 5000) { out("# ERR tgrate: 100..5000 mm/s"); return; }
+    cfg.tg_rate_mms = (uint16_t)n;
   } else if (!strcmp(k, "fshb")) {
     if (n < 500 || n > 10000) { out("# ERR fshb: 500..10000 ms"); return; }
     cfg.fs_hb_ms = n;
@@ -3717,6 +3765,7 @@ void loop() {
   imuPoll(now);
   lap("IMU log");
   tofTick(now);
+  tgService(now);
   hxPoll();
   lap("height and load cell");
   bnoRecover(now);                       // BNO055 dropped, silent or missed at boot: restart it while idle
