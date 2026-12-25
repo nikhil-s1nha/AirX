@@ -134,6 +134,14 @@ struct Config {
   uint32_t hb_ms     = SAFETY_CHECKS ? 1000 : 0;   // abort if no line from the host (0 = off)
   uint32_t arm_ms    = 3000;   // minimum time at 1000 µs before any run
   uint32_t lv_mv     = 0;      // low-pack limit, 0 = off: no pack sensor fitted yet (19800 = 3.30 V/cell x 6)
+  // flight mode (`fly on`): throttle limits and the failsafe thresholds
+  uint16_t thr_cap_us = 1600;  // highest throttle `thr` will command (1000..2000 us); raise once thrust vs weight is known
+  uint16_t thr_slew   = 150;   // throttle change rate for `thr`, us per second
+  uint16_t fs_rate    = 120;   // controlled descent: throttle drop, us per second
+  uint32_t fs_hb_ms   = 1500;  // link silence before the controlled descent starts
+  uint32_t lvd_mv     = 21800; // pack below this for 1.5 s: controlled descent
+  uint32_t lvc_mv     = 20400; // pack below this for 0.5 s: motor cut
+  uint32_t lvw_mv     = 22200; // pack below this: warning line
   float    vb_gain   = 1.000f; // DMM calibration of A3
   bool     vsense    = false;  // false = no divider on A3: ignore it (no LV check, thrust model at 22.4 V)
   float    prof_scale = 0.50f; // profile cap: fraction of full thrust. Raise run by run.
@@ -505,7 +513,17 @@ static void overrideTick(uint32_t now) {
   else if ((int32_t)(now - ovr_ms) > 120000) overrideClear();
 }
 
+// ---- flight mode: see flyService(). The attitude loop keeps running on board; the laptop only sets throttle.
+static bool     fly_on = false;            // `fly on`: link loss / low pack start a controlled descent instead of a cut
+static bool     fly_ctl = false;           // `thr` active: throttle slews toward fly_target_us
+static bool     fs_desc = false;           // controlled descent running
+static bool     fly_lvw_warned = false;
+static uint16_t fly_target_us = THR_FLOOR_US;
+static float    fly_us_f = 0;
+static uint32_t fs_t0 = 0, fly_slew_ms = 0, fly_lvd_since = 0, fly_lvc_since = 0;
+
 static void toIdle() {
+  fly_on = fly_ctl = fs_desc = fly_lvw_warned = false; fly_lvd_since = fly_lvc_since = 0; fly_target_us = THR_FLOOR_US;
   overrideClear();                               // one run only
   escWrite(THR_FLOOR_US);
   if (prof_file) prof_file.close();
@@ -583,6 +601,7 @@ static void startHold(uint16_t us) {
   if (state == ST_SWEEP || state == ST_PROFILE) { out("# ERR run in progress: send stop"); return; }
   if (!canRun(&why)) { outf("# ERR %s", why); return; }
   state = ST_HOLD;
+  fly_ctl = false; fs_desc = false; fly_target_us = us;
   escWrite(us);
   plan_idx = 0; plan_len = 1;
   emitStep();
@@ -1930,6 +1949,67 @@ static void torqueStatus() {
 static void torqueTrip(const char *why) {
   abortRun(why); // standStopVanes() is called by abortRun(), including immediate neutral writes.
 }
+static void flyDescend(const char *why) {
+  if (fs_desc || state != ST_HOLD) return;
+  fs_desc = true; fly_ctl = false; fs_t0 = millis(); fly_slew_ms = fs_t0; fly_us_f = thr_us;
+  outf("# FLY DESCENT (%s): throttle down %u us/s, attitude loop stays on; `thr` cancels it", why, (unsigned)cfg.fs_rate);
+}
+// Called every loop pass. Throttle slew (`thr`), the controlled descent, and the flight pack checks.
+static void flyService(uint32_t now) {
+  if (state != ST_HOLD) return;
+  if (fs_desc) {
+    float dt = (now - fly_slew_ms) * 1e-3f; fly_slew_ms = now;
+    if (dt > 0.2f) dt = 0.2f;
+    fly_us_f -= cfg.fs_rate * dt;
+    if (fly_us_f <= THR_FLOOR_US + 20 || now - fs_t0 > 12000) { abortRun("controlled descent finished: motor off"); return; }
+    escWrite((uint16_t)fly_us_f);
+  } else if (fly_ctl && thr_us != fly_target_us) {
+    float dt = (now - fly_slew_ms) * 1e-3f; fly_slew_ms = now;
+    if (dt > 0.2f) dt = 0.2f;
+    const float step = cfg.thr_slew * dt, tgt = fly_target_us;
+    if (fly_us_f < tgt) { fly_us_f += step; if (fly_us_f > tgt) fly_us_f = tgt; }
+    else                { fly_us_f -= step; if (fly_us_f < tgt) fly_us_f = tgt; }
+    escWrite((uint16_t)(fly_us_f + 0.5f));
+  }
+  if (!fly_on) return;
+  if (vpack_valid()) {
+    const uint32_t mv = (uint32_t)lroundf(vpack_v * 1000.0f);
+    if (mv < cfg.lvc_mv) { if (!fly_lvc_since) fly_lvc_since = now; else if (now - fly_lvc_since > 500) { abortRun("pack critical: motor cut"); return; } }
+    else fly_lvc_since = 0;
+    if (mv < cfg.lvd_mv) { if (!fly_lvd_since) fly_lvd_since = now; else if (now - fly_lvd_since > 1500) flyDescend("low pack"); }
+    else fly_lvd_since = 0;
+    if (mv < cfg.lvw_mv && !fly_lvw_warned) { fly_lvw_warned = true; outf("# FLY WARN pack %s V", fx(vpack_v, 2)); }
+  } else {                                          // no pack reading means no protection: land
+    if (!fly_lvd_since) fly_lvd_since = now; else if (now - fly_lvd_since > 1500) flyDescend("pack reading lost");
+  }
+}
+static void thrCommand(const char *a1) {
+  if (state != ST_HOLD) { out("# ERR thr needs a running hold: send `hold 5` first (5 = 1000 us, motor at zero)"); return; }
+  char *end; float pc = a1 ? strtof(a1, &end) : -1;
+  if (!a1 || end == a1 || *end || !isfinite(pc) || pc < 0 || pc > 100) { out("# ERR thr <throttle 0..100 %>"); return; }
+  uint16_t us = (uint16_t)lroundf(THR_FLOOR_US + pc * 10.0f);
+  const bool capped = us > cfg.thr_cap_us;
+  if (capped) us = cfg.thr_cap_us;
+  if (fs_desc) { fs_desc = false; out("# FLY descent cancelled by a throttle command"); }
+  fly_ctl = true; fly_target_us = us; fly_us_f = thr_us; fly_slew_ms = millis();
+  outf("# THR target %u us (%ld %% throttle)%s", (unsigned)us, lroundf((us - THR_FLOOR_US) / 10.0f), capped ? "  CAPPED at thrcap" : "");
+}
+static void flyCommand(const char *a1) {
+  if (a1 && !strcmp(a1, "off")) { fly_on = false; fs_desc = false; out("# FLY OFF: a lost link or low pack now cuts the motor"); return; }
+  if (a1 && !strcmp(a1, "land")) { if (state == ST_HOLD) flyDescend("pilot land"); else out("# ERR not running"); return; }
+  if (a1 && !strcmp(a1, "on")) {
+    if (state != ST_HOLD) { out("# ERR fly on needs a running hold: on, stab level zero, stab on, torque live, hold 5"); return; }
+    if (!stab_on || torque_mode == airx::Legacy || torque_shadow) { out("# ERR fly on needs the stabilizer live: stab on, torque live"); return; }
+    if (!vpack_valid()) { out("# ERR fly on needs the pack voltage: cfg vsense 1 (and the divider on A3)"); return; }
+    if (!cfg.hb_ms) cfg.hb_ms = 1000;
+    fly_on = true; fs_desc = false; fly_lvd_since = fly_lvc_since = 0; fly_lvw_warned = false;
+    outf("# FLY ON: link silent %lu ms or pack < %s V -> controlled descent (%u us/s); pack < %s V or tilt past stilt -> motor cut; throttle cap %u us",
+         (unsigned long)cfg.fs_hb_ms, fx(cfg.lvd_mv / 1000.0f, 1), (unsigned)cfg.fs_rate, fx(cfg.lvc_mv / 1000.0f, 1), (unsigned)cfg.thr_cap_us);
+    return;
+  }
+  outf("# FLY %s%s, throttle %u us, target %u us, cap %u us, pack %s V", fly_on ? "ON" : "off", fs_desc ? " (DESCENDING)" : "",
+       (unsigned)thr_us, (unsigned)fly_target_us, (unsigned)cfg.thr_cap_us, fx(vpack_v, 2));
+}
 static void torqueService(uint32_t now) {
   const uint32_t tick = micros();
   if (tick - torque_service_us < 10000) return;
@@ -1937,7 +2017,7 @@ static void torqueService(uint32_t now) {
   if (dt > .05f) dt = .05f;
   const float target = airx::thrustTarget(thr_us, zprm.tmax, zVfac(), zprm.tgam);
   torque_thrust_N = airx::updateThrust(torque_thrust_N, target, dt, torque_cfg.motorTau);
-  if (torque_mode != airx::Legacy && stab_on && !torque_shadow && linkSilent(now, 1000)) {
+  if (torque_mode != airx::Legacy && stab_on && !torque_shadow && !fly_on && linkSilent(now, 1000)) {
     noOverride("a lost link always stops the motor");
     torqueTrip("torque controller link timeout"); return;
   }
@@ -3106,6 +3186,24 @@ static void cmdCfg(char *k, char *v) {
   } else if (!strcmp(k, "hb")) {
     if (n != 0 && (n < 200 || n > 10000)) { out("# ERR hb: 0 or 200..10000 ms"); return; }
     cfg.hb_ms = n;
+  } else if (!strcmp(k, "thrcap")) {
+    if (n < 1000 || n > 2000) { out("# ERR thrcap: 1000..2000 us"); return; }
+    cfg.thr_cap_us = (uint16_t)n;
+  } else if (!strcmp(k, "thrslew")) {
+    if (n < 20 || n > 1000) { out("# ERR thrslew: 20..1000 us/s"); return; }
+    cfg.thr_slew = (uint16_t)n;
+  } else if (!strcmp(k, "fsrate")) {
+    if (n < 20 || n > 1000) { out("# ERR fsrate: 20..1000 us/s"); return; }
+    cfg.fs_rate = (uint16_t)n;
+  } else if (!strcmp(k, "fshb")) {
+    if (n < 500 || n > 10000) { out("# ERR fshb: 500..10000 ms"); return; }
+    cfg.fs_hb_ms = n;
+  } else if (!strcmp(k, "lvd")) {
+    cfg.lvd_mv = n;
+  } else if (!strcmp(k, "lvc")) {
+    cfg.lvc_mv = n;
+  } else if (!strcmp(k, "lvw")) {
+    cfg.lvw_mv = n;
   } else if (!strcmp(k, "arm")) {
     if (n < 1000 || n > 20000) { out("# ERR arm: 1000..20000 ms"); return; }
     cfg.arm_ms = n;
@@ -3292,6 +3390,8 @@ static void handleLine(char *line) {
   if (!strcmp(cmd, "tlut")) { torqueTableCommand(arg1, arg2); return; }
   if (!strcmp(cmd, "sweep"))  { startSweep(); return; }
   if (!strcmp(cmd, "profile")) { startProfile(); return; }
+  if (!strcmp(cmd, "thr")) { thrCommand(arg1); return; }
+  if (!strcmp(cmd, "fly")) { flyCommand(arg1); return; }
   if (!strcmp(cmd, "zhold")) { zStart(); return; }
   if (!strcmp(cmd, "thold")) { thStart(arg1); return; }
   if (!strcmp(cmd, "thtgt") && state == ST_THOLD) {     // change the target while holding
@@ -3532,9 +3632,12 @@ void loop() {
   overrideTick(now);
 
   if (isRunning(state)) {
-    if (cfg.hb_ms && linkSilent(now, cfg.hb_ms)) {                 // a lost link always stops: `override` does not cover it
-      noOverride("a lost link always stops the motor");
-      abortRun("link timeout (no hb)");
+    if (cfg.hb_ms && linkSilent(now, fly_on ? cfg.fs_hb_ms : cfg.hb_ms)) {   // a lost link always stops: `override` does not cover it
+      if (fly_on && state == ST_HOLD) flyDescend("link lost");      // flight: land under attitude control instead of dropping
+      else {
+        noOverride("a lost link always stops the motor");
+        abortRun("link timeout (no hb)");
+      }
     }
 #if REQUIRE_ARM_SWITCH
     else if (!a1_low && !overridden(OF_ARM, "arm switch")) {
@@ -3568,6 +3671,7 @@ void loop() {
   if (state == ST_THOLD) thTick(now);
   latTick(now);
   torqueService(now);
+  flyService(now);
   lap("throttle");
   if (!stab_on) gap_ctl.last = 0;
   stabTick(now);                         // before vaneTick: it sets the vane commands

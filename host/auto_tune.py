@@ -250,6 +250,7 @@ class Link:
         self.events = []                      # (host_s, text) for '# ...' lines
         self.a, self.b = [], []               # parsed A (stabilizer) / B (torque) telemetry
         self.state = ""
+        self.thr_us = None                    # from the T line: the throttle pulse in us (1000 = motor at zero)
         self.pack_mv = None                   # from the T line: the A3 pack reading (0 until the divider is enabled)
         self.alive = True
         self.last_rx = time.monotonic()
@@ -369,6 +370,8 @@ class Link:
                                        int(p[16]) / 1000.0, int(p[4]) / 1000.0))
                 elif p[0] == "T" and len(p) >= 3:
                     self.state = p[2]
+                    if len(p) >= 6:
+                        self.thr_us = int(p[5])
                     if len(p) >= 8:
                         self.pack_mv = int(p[7])
             except (ValueError, IndexError):
@@ -438,6 +441,7 @@ class SimLink(Link):
         self.rng = random.Random(seed)
         self.cfg = dict(tkpy=1.0, tkdy=0.25, tkpx=0.2223, tkdx=0.1482, tlimit=40.0, tlinear=45.0, sglpf=25.0)
         self.zero_fail = 1                    # first gyro zero is refused, to exercise the retry
+        self.pack_mv, self.thr_us, self.fly = 24000, 1000, False
         self.stab = False
         self.live = False
         self.zeroed = False
@@ -469,7 +473,7 @@ class SimLink(Link):
         elif c == "stab" and parts[1:] == ["on"]:
             self.stab = True
             self._ev("# STAB ON sim")
-        elif c == "stab" and parts[1:] == ["level"]:
+        elif c == "stab" and parts[1:2] == ["level"]:
             self._ev("# STAB level trim -42/10 31/10 deg (until reset)")
         elif c == "torque" and parts[1:2] == ["zero"]:
             if self.zero_fail:
@@ -490,7 +494,7 @@ class SimLink(Link):
         elif c == "cfg" and len(parts) == 3:
             if self.stab:
                 self._ev("# ERR stop stabilizer before changing torque-mode settings")
-            elif parts[1] in ("tkpy", "tkdy", "tkpx", "tkdx", "tlimit", "tlinear"):
+            elif parts[1] in ("tkpy", "tkdy", "tkpx", "tkdx", "tlimit", "tlinear", "tkox", "tkoy", "tkffx", "tkffy"):
                 self.cfg[parts[1]] = float(parts[2])
                 self._ev(f"# TPAR {parts[1]} {round(float(parts[2]) * 1e6)}")
             elif parts[1] == "sglpf":
@@ -506,6 +510,14 @@ class SimLink(Link):
         elif c == "hold":
             self.state = "HOLD"
             self.on_line("T,0,HOLD,1,1,1600,8.0,22400,0")
+        elif c == "fly" and parts[1:2] == ["on"]:
+            self.fly = True
+            self._ev("# FLY ON: link silent 1500 ms or pack < 21.8 V -> controlled descent (120 us/s)")
+        elif c == "fly" and parts[1:2] == ["land"]:
+            self._ev("# FLY DESCENT (pilot land): throttle down 120 us/s")
+            self.state = "IDLE"
+        elif c == "thr":
+            self._ev(f"# THR target {1000 + int(float(parts[1]) * 10)} us ({parts[1]} % throttle)")
         elif c == "leancheck":
             tgt = next((float(x) for x in parts[1:] if not x.startswith("v")), 2.0)
             d = next((int(x[1]) for x in parts[1:] if x.startswith("v")), 1)
