@@ -92,7 +92,7 @@ AirX tuner      port {cfg['port']}
   8  Sweep             run a list of P/D pairs once each, ranked by how close the hold gets to the target
   9  Hover test        hold upright (0 deg) with the fan on for N seconds and report how still it stayed
   10 Hover sweep       the hover test for a list of P/D pairs, ranked by how still the stand stayed
-  q  Quit""")
+  11 Height hold       hold a height with the ToF sensors (stand upright, target 100 mm below the hard stop) and report how well\n  q  Quit""")
         try:
             choice = input("choose: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
@@ -160,8 +160,16 @@ AirX tuner      port {cfg['port']}
             secs = ask("seconds per hover", "8")
             run(commission, [cfg["port"], "--hover-sweep", lst, "--hover", secs, "--holds", f"{cfg['hold']:g}",
                              "--lpf", cfg["lpf"], "--rest", cfg["rest"]] + (["--vanehz", int(cfg["vanehz"])] if cfg["vanehz"] else []))
+        elif choice == "11":
+            secs = ask("seconds to hold the height", "15")
+            stop = ask("height of the hard stop in mm above the ToF zero (the target is set 100 mm below it)", "")
+            if not stop:
+                print("  I need the stop height: measure it or read it off the plotter's ToF height at the top, then run this again")
+                continue
+            run(commission, [cfg["port"], "--zhover", secs, "--zstop", stop, "--hover-x", ask("X/Y gains", "p4 d0.6"),
+                             "--lpf", cfg["lpf"], "--rest", cfg["rest"]] + (["--vanehz", int(cfg["vanehz"])] if cfg["vanehz"] else []))
         else:
-            print("  type 1-10 or q")
+            print("  type 1-11 or q")
 
 
 if __name__ == "__main__":

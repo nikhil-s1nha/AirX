@@ -307,6 +307,123 @@ class Commission:
             print("\n  no run was clean under the limits (shake <= %.2f, ring <= %.2f, wobble <= %.2f)" % (CALM["shake"], CALM["ring"], CALM["hold_sd"]))
         return rows
 
+    def zhover(self, seconds, stop_mm, xg, yg):
+        """Hold a height with the ToF controller (firmware `thold`) while the attitude loop keeps the stand upright,
+        and report how well it reached and kept the height. The target sits below the stand's hard stop."""
+        a, rig, lk = self.args, self.rig, self.rig.link
+        tgt = a.ztarget or max(40.0, stop_mm - 100.0)
+        ceil = max(100.0, stop_mm - 10.0)
+        if tgt < 30 or tgt > ceil - 50:
+            raise at.LinkError(f"a {tgt:g} mm target does not fit below a stop at {stop_mm:g} mm (ceiling {ceil:g} mm)")
+        self.battery_break()
+        print(f"\n== Height hold for {seconds:g} s: target {tgt:g} mm, stop at {stop_mm:g} mm, throttle clamp {a.zmax_us:g} us; "
+              f"X gains P {xg[0]:g} D {xg[1]:g}, Y gains P {yg[0]:g} D {yg[1]:g}")
+        rig.stab_off()
+        for k, v in (("tkpx", xg[0]), ("tkdx", xg[1]), ("tkpy", yg[0]), ("tkdy", yg[1]), ("tkox", 0), ("tkoy", 0)):
+            lk.cmd(f"cfg {k} {v:g}", rf"^# TPAR {k} {round(v * 1e6)}\b")
+        lk.cmd(f"cfg sglpf {a.lpf:g}", rf"gyro \w+ lpf {round(a.lpf)} Hz")
+        for k, v in (("thtgt", tgt), ("thceil", ceil), ("thtime", seconds + 25), ("thmax", a.zmax_us)):
+            lk.cmd(f"cfg {k} {v:g}", r"^# THOLD kp", 3.0)
+        st = lk.cmd("tof", r"^# TOF1 (ok|MISSING)", 3.0)
+        lk.cmd("tof zero both", r"^# TOF\d (zeroing|absent)", 3.0)
+        rig.sleep(1.8)
+        hz = lk.cmd("tof", r"height (-?\d+) mm", 3.0)
+        h0 = int(re.search(r"height (-?\d+) mm", hz).group(1))
+        if "MISSING" in st and "TOF2 ok" not in "".join(lk.events_since(lk.mark() - 4)) and not rig.sim:
+            print("  note: ToF sensor 1 is missing; the hold needs at least one working sensor")
+        if abs(h0) > 40 and not rig.sim:
+            raise at.LinkError(f"the ToF reads {h0} mm on the ground after zeroing: it must read about 0 (stand resting on its feet)")
+        lk.cmd("torque physics", r"^# TCFG ")
+        lk.cmd("torque live", r"^# TCFG \d 0 ")
+        lk.cmd("stab on", r"^# STAB ON")
+        lk.cmd("stab level zero", r"^# STAB level trim", 3.0)
+        lk.cmd("on", r"^# (ON |already ON)", 3.0)
+        rig.sleep(a.arm_wait)
+        lk.clear_telemetry()
+        mark = lk.mark()
+        lk.cmd(f"thold {tgt:g}", r"^# THOLD START", 3.0)
+        t0, hold_t, landing, why = time.monotonic(), None, False, ""
+        limit = 0.6 if rig.sim else seconds + 45
+        while time.monotonic() - t0 < limit:
+            if not lk.alive:
+                raise at.LinkError("link lost during the height hold")
+            with lk.lock:
+                hrows, last = list(lk.h[-3:]), (lk.a[-1] if lk.a else None)
+            if hold_t is None and any(r[1] == "HOLD" for r in hrows):
+                hold_t = time.monotonic()
+            if last and (abs(last[3]) > 12 or abs(last[1]) > 12):
+                why = f"tilt {last[3]:.1f}/{last[1]:.1f} deg passed 12"
+                break
+            if hold_t and not landing and time.monotonic() - hold_t > seconds:
+                lk.send("land")
+                landing = True
+            if landing and lk.state in ("IDLE", "OFF"):
+                break
+            time.sleep(0.05)
+        with lk.lock:
+            H, A, B = list(lk.h), list(lk.a), list(lk.b)
+        ev = lk.events_since(mark)                       # before our own stop, which would show up as an abort
+        rig.safe_stop()
+        if any("stand link LOST" in t for t in ev):
+            print("  the radio link dropped during the hold: not judged, run it again")
+            return None
+        aborts = [t for t in ev if "THOLD ABORT" in t or "# ABORT" in t]
+        lift = next((t for t in ev if "lift-off" in t), "")
+        holdrows = [r for r in H if r[1] == "HOLD"]
+        if len(holdrows) < 25:
+            print("  no height hold was reached: " + (aborts[0] if aborts else (lift or "no lift-off")))
+            self.gate("height hold", "FAIL", aborts[0] if aborts else "no lift-off")
+            return False
+        import statistics as sts
+        t_lift = holdrows[0][0]
+        reach = next((r for r in holdrows if r[3] >= tgt - 20), None)
+        t_reach = reach[0] if reach else None
+        post = [r for r in holdrows if t_reach is not None and r[0] >= t_reach]
+        overshoot = max((r[3] for r in post), default=0) - tgt
+        end = max(r[0] for r in holdrows if r[1] == "HOLD")
+        win = [r for r in holdrows if t_reach is not None and t_reach + 3 <= r[0] <= end]
+        out = os.path.join(self.out, "zhover_trace.csv")
+        with open(out, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["t_s", "phase", "target_mm", "height_mm", "speed_mm_s", "throttle_us", "hover_us"])
+            for r in H:
+                w.writerow([round(r[0] - H[0][0], 3)] + list(r[1:]))
+        print(f"\n  {len(H)} height rows (saved {out})")
+        if lift:
+            print("  " + lift.lstrip("# "))
+        if t_reach is None:
+            print(f"  never reached {tgt:g} mm (highest {max(r[3] for r in holdrows)} mm)")
+            self.gate("height hold", "FAIL", "never reached the target")
+            return False
+        print(f"  reached {tgt:g} mm (within 20) {t_reach - t_lift:.1f} s after lift-off; first-climb overshoot {overshoot:+.0f} mm")
+        ok = bool(win) and not why and not aborts
+        if win:
+            hs = [r[3] for r in win]
+            err = [h - tgt for h in hs]
+            mean, sd = sts.mean(err), sts.pstdev(err)
+            touch = max(hs) >= stop_mm - 15
+            thr = [r[5] for r in win]
+            ta = [x for x in A if win[0][0] <= x[0] <= win[-1][0]]
+            tw = max((max(abs(x[3]), abs(x[1])) for x in ta), default=0)
+            tsd = max((sts.pstdev([x[3] for x in ta]), sts.pstdev([x[1] for x in ta])), default=0) if len(ta) > 5 else 0
+            vs = [r[4] for r in win]
+            print(f"  settled {len(win)} rows over {win[-1][0] - win[0][0]:.1f} s: height error mean {mean:+.1f} mm  sd {sd:.1f}  "
+                  f"range {min(hs) - tgt:+.0f}..{max(hs) - tgt:+.0f} mm  vertical speed sd {sts.pstdev(vs):.0f} mm/s")
+            print(f"  throttle mean {sts.mean(thr):.0f} us  sd {sts.pstdev(thr):.0f}   tilt worst {tw:.1f} deg  sd {tsd:.2f} deg")
+            if B:
+                pk = [b[4] for b in B if win[0][0] <= b[0] <= win[-1][0]]
+                if pk:
+                    print(f"  thrust model {sts.mean(pk):.1f} N mean")
+            ok = ok and abs(mean) <= 15 and sd <= 12 and overshoot <= 60 and tw <= 3.0 and not touch
+            if touch:
+                print(f"  the height reached the stop ({stop_mm:g} mm): the target is too high for a free hold")
+            self.zstats = dict(mean=mean, sd=sd, overshoot=overshoot)
+        if why:
+            print(f"  ABORTED: {why}")
+        self.gate(f"height hold {seconds:g} s at {tgt:g} mm", "PASS" if ok else "FAIL",
+                  "mean error <= 15 mm, sd <= 12 mm, overshoot <= 60 mm, tilt <= 3 deg" if ok else (why or "see the numbers above"))
+        return ok
+
     def hover(self, seconds, xg, yg):
         """Hold the stand upright (target 0) with the fan on for `seconds`, on both axes, and report how still it stayed."""
         a, rig, lk = self.args, self.rig, self.rig.link
@@ -548,6 +665,10 @@ def main():
     ap.add_argument("--p-phase-d", type=float, default=0.05, help="guided mode: D while P is being raised (0 = none)")
     ap.add_argument("--start-p", type=float, default=0.0, help="skip edge-search steps below this P")
     ap.add_argument("--hover", type=float, help="hold upright (0 deg) with the fan on for this many seconds and report how still it stayed")
+    ap.add_argument("--zhover", type=float, help="hold a height with the ToF controller for this many seconds (needs --zstop)")
+    ap.add_argument("--zstop", type=float, default=300.0, help="height of the stand's hard stop in mm above the ToF zero")
+    ap.add_argument("--ztarget", type=float, default=0.0, help="height target in mm (default: 100 mm below the stop)")
+    ap.add_argument("--zmax-us", type=float, default=1750.0, help="highest throttle the height hold may use, us")
     ap.add_argument("--hover-sweep", help="run the hover once per P/D pair and rank them by how still the stand stayed, e.g. 'p5 d0.5, p4 d0.4'")
     ap.add_argument("--hover-relative", dest="hover_abs", action="store_false", help="hover about the pose the stand levels to; the default is absolute 0 (true vertical from the gravity vector)")
     ap.add_argument("--hover-ox", type=float, default=0.0, help="constant X torque offset for the hover, N.m toward +tilt (stand only)")
@@ -602,6 +723,25 @@ COMMISSIONING   rig: {args.rig}   Hold {', '.join(f'{h:g}' for h in args.holds)}
         return
     try:
         com.preflight()
+        if args.zhover:
+            def zpair(txt, default):
+                m = re.search(r"p\s*([\d.]+)\s*d\s*([\d.]+)", (txt or "").lower())
+                return (float(m.group(1)), float(m.group(2))) if m else default
+            xg = zpair(args.hover_x, (4.0, 0.6))
+            yg = zpair(args.hover_y, xg)
+            for attempt in range(1, 3):
+                try:
+                    res = com.zhover(args.zhover, args.zstop, xg, yg)
+                except at.LinkError as e:
+                    print(f"  attempt {attempt}: {e}")
+                    res = None
+                    rig.safe_stop()
+                if res is not None:
+                    break
+                if attempt < 2:
+                    print("  the radio link dropped; resting 25 s and trying once more")
+                    time.sleep(25)
+            return
         if args.hover_sweep:
             pairs = [(float(a), float(b)) for a, b in re.findall(r"p\s*([\d.]+)\s*d\s*([\d.]+)", args.hover_sweep.lower())]
             secs = args.hover or 10.0

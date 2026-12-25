@@ -249,6 +249,7 @@ class Link:
         self.port = port
         self.events = []                      # (host_s, text) for '# ...' lines
         self.a, self.b = [], []               # parsed A (stabilizer) / B (torque) telemetry
+        self.h = []                           # parsed H rows of a ToF height hold: (s, phase, target_mm, height_mm, speed_mm_s, throttle_us, hover_us)
         self.state = ""
         self.thr_us = None                    # from the T line: the throttle pulse in us (1000 = motor at zero)
         self.pack_mv = None                   # from the T line: the A3 pack reading (0 until the divider is enabled)
@@ -368,6 +369,10 @@ class Link:
                     with self.lock:
                         self.b.append((int(p[1]) / 1000.0, int(p[13]) / 1000.0, int(p[15]) / 1000.0,
                                        int(p[16]) / 1000.0, int(p[4]) / 1000.0))
+                elif p[0] == "H" and len(p) >= 8:
+                    # H,ms,phase,target_mm,height_mm,speed_mm_s,throttle_us,hover_us,p,i,d
+                    with self.lock:
+                        self.h.append((int(p[1]) / 1000.0, p[2], int(p[3]), int(p[4]), int(p[5]), int(p[6]), int(p[7])))
                 elif p[0] == "T" and len(p) >= 3:
                     self.state = p[2]
                     if len(p) >= 6:
@@ -376,7 +381,7 @@ class Link:
                         self.pack_mv = int(p[7])
             except (ValueError, IndexError):
                 pass
-        if self.raw and (head == "#" or s[:2] in ("A,", "B,", "T,", "L,")):
+        if self.raw and (head == "#" or s[:2] in ("A,", "B,", "T,", "L,", "H,")):
             self.raw.write(f"{time.monotonic():.3f} {s}\n")
 
     # -- helpers
@@ -416,6 +421,7 @@ class Link:
         with self.lock:
             self.a.clear()
             self.b.clear()
+            self.h.clear()
 
 
 # ----------------------------------------------------------------------------- simulator
@@ -432,7 +438,7 @@ class SimLink(Link):
 
     def __init__(self, port, raw_path=None, seed=1):
         self.port = port
-        self.events, self.a, self.b = [], [], []
+        self.events, self.a, self.b, self.h = [], [], [], []
         self.state = "OFF"
         self.alive = True
         self.last_rx = time.monotonic()
@@ -491,6 +497,18 @@ class SimLink(Link):
             for k, v in self.cfg.items():
                 self._ev(f"# TPAR {k} {round(v * 1e6)}")
             self._ev("# TCFG-END")
+        elif c == "cfg" and len(parts) == 3 and parts[1].startswith("th") and not parts[1].startswith("thr"):
+            self._ev("# THOLD kp 20/100 ki 10/100 kd 15/100, clamp 1100..1750 us, target 200 mm, rate 150 mm/s, ceiling 290 mm, hover find")
+        elif c == "tof" and len(parts) == 1:
+            self._ev("# TOF1 ok @0x30 5 mm (status 0), TOF2 ok @0x31 6 mm (status 0)")
+            self._ev("# TOF budget 33 ms, offset 0 mm, filter a 50/100 gate 80 mm median on, height 4 mm, stream off")
+        elif c == "tof" and parts[1:2] == ["zero"]:
+            self._ev("# TOF1 zeroing: keep it still (~0.5 s)")
+        elif c == "thold":
+            self.state = "THOLD"
+            self._ev("# THOLD START target 200 mm, finding hover, clamp 1100..1750 us, kp 20/100 ki 10/100 kd 15/100")
+        elif c == "land" and self.state == "THOLD":
+            self.state = "IDLE"
         elif c == "cfg" and len(parts) == 3:
             if self.stab:
                 self._ev("# ERR stop stabilizer before changing torque-mode settings")
