@@ -621,7 +621,7 @@ class Rig:
                 return
             except LinkError as e:
                 if "keep rig still" not in str(e) or i == tries - 1:
-                    raise LinkError(f"{e}  (hands off the stand, fan off, no vibration)")
+                    raise LinkError(f"{e}  (hands off the stand, fan off, no vibration; wait for the ESC start-up beeps to finish: they shake the motor)")
                 print(f"  gyro zero refused ({e}); waiting for the stand to settle ({i + 1}/{tries - 1}) ...")
                 self.sleep(2.5)
 

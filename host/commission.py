@@ -328,13 +328,18 @@ class Commission:
         lk.cmd("on", r"^# (ON |already ON)", 3.0)
         rig.sleep(a.arm_wait)
         idx = lk.mark()
-        lk.send(f"hold {hold:g}")
+        lk.send("hold 5")                                  # motor at zero throttle first, then ramp: a step to a high throttle can drop the radio
         end = time.monotonic() + 4
         while lk.state not in ("HOLD", "3") and time.monotonic() < end:
             time.sleep(0.05)
         if lk.state not in ("HOLD", "3"):
             rig.safe_stop()
             raise at.LinkError("Hold did not start")
+        level = 5.0
+        while level < hold - 1e-6:
+            level = min(hold, level + 0.25)                # 0.25 of duty = 5 of throttle (in percent)
+            lk.send(f"hold {level:g}")
+            rig.sleep(0.25)
         rig.sleep(a.settle)
         lk.cmd("stab level zero" if a.hover_abs else "stab level", r"^# (STAB level trim|ERR)", 3.0)
         rig.sleep(0.8)
@@ -619,7 +624,23 @@ COMMISSIONING   rig: {args.rig}   Hold {', '.join(f'{h:g}' for h in args.holds)}
                 return (float(m.group(1)), float(m.group(2))) if m else default
             xg = pair(args.hover_x, (6.75, 0.585))
             yg = pair(args.hover_y, xg)
-            com.hover(args.hover, xg, yg)
+            for attempt in range(1, 4):                      # the radio can drop when the motor starts: repeat, up to 3 times
+                try:
+                    res = com.hover(args.hover, xg, yg)
+                except at.LinkError as e:
+                    print(f"  attempt {attempt}: {e}")
+                    res = None
+                    rig.safe_stop()
+                if res is not None:
+                    break
+                if attempt < 3:
+                    print(f"  attempt {attempt} lost the radio link; resting 25 s and trying again")
+                    time.sleep(25)
+                    try:
+                        rig.zero_gyro()
+                    except at.LinkError as e:
+                        print(f"  {e}")
+                        break
             return
         if args.sweep:
             pairs = [(float(a), float(b)) for a, b in re.findall(r"p\s*([\d.]+)\s*d\s*([\d.]+)", args.sweep.lower())]
