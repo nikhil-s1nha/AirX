@@ -6,6 +6,7 @@ namespace airx {
 enum Mode { Legacy=0,Physics=1,Lookup=2 };
 struct Params {
   float kpx=6.75f,kdx=.585f,kpy=1.0f,kdy=.5f,kdz=.005f;
+  float koffx=0.0f,koffy=0.0f; // constant torque offset N.m toward +tilt (stand only: cancels the stand's restoring torque; 0 = off)
   float kffx=0.0f,kffy=0.0f;   // feedforward N.m/rad: extra torque in proportion to the commanded lean (0 = off)
   float L=.170f,radius=.0215f,rho=1.225f,area=.00105f,slope=2.46f,eta=.9f;
   float vref=47.5f,tref=14.2f,minThrust=.5f,maxThrust=60.0f;
@@ -16,7 +17,7 @@ struct Params {
 struct Key { const char *name;float Params::*member;float lo,hi; };
 inline const Key *keys(size_t &n) {
   static const Key list[]={
-    {"tkpx",&Params::kpx,0,20},{"tkdx",&Params::kdx,0,5},{"tkpy",&Params::kpy,0,20},{"tkdy",&Params::kdy,0,5},{"tkdz",&Params::kdz,0,.1f},{"tkffx",&Params::kffx,0,10},{"tkffy",&Params::kffy,0,10},
+    {"tkpx",&Params::kpx,0,20},{"tkdx",&Params::kdx,0,5},{"tkpy",&Params::kpy,0,20},{"tkdy",&Params::kdy,0,5},{"tkdz",&Params::kdz,0,.1f},{"tkox",&Params::koffx,-1,1},{"tkoy",&Params::koffy,-1,1},{"tkffx",&Params::kffx,0,10},{"tkffy",&Params::kffy,0,10},
     {"tlever",&Params::L,.02f,.5f},{"trad",&Params::radius,.003f,.06f},{"trho",&Params::rho,.5f,2},
     {"tarea",&Params::area,.0001f,.01f},{"tslope",&Params::slope,.1f,8},{"teta",&Params::eta,.05f,1},
     {"tvref",&Params::vref,5,150},{"ttref",&Params::tref,1,60},{"ttmin",&Params::minThrust,.1f,20},{"ttmax",&Params::maxThrust,1,100},

@@ -319,6 +319,8 @@ class Commission:
         for k, v in (("tkpx", xg[0]), ("tkdx", xg[1]), ("tkpy", yg[0]), ("tkdy", yg[1])):
             lk.cmd(f"cfg {k} {v:g}", rf"^# TPAR {k} {round(v * 1e6)}\b")
         lk.cmd(f"cfg sglpf {a.lpf:g}", rf"gyro \w+ lpf {round(a.lpf)} Hz")
+        for k, v in (("tkox", a.hover_ox), ("tkoy", a.hover_oy)):
+            lk.cmd(f"cfg {k} {v:g}", rf"^# TPAR {k} {round(v * 1e6)}\b")
         lk.cmd("torque physics", r"^# TCFG ")
         lk.cmd("torque live", r"^# TCFG \d 0 ")
         lk.cmd("stab on", r"^# STAB ON")
@@ -353,6 +355,11 @@ class Commission:
             rows = list(lk.a)
             vrows = list(lk.b)
         rig.safe_stop()
+        for k in ("tkox", "tkoy"):                       # the offset is for this test only: leanchecks must not inherit it
+            try:
+                lk.cmd(f"cfg {k} 0", rf"^# TPAR {k} 0\b")
+            except at.LinkError:
+                print(f"  warning: could not reset {k} to 0; it clears when the MKR resets")
         ev = lk.events_since(mark)
         trim = next((t for t in ev if "level trim" in t), "")
         if any("stand link LOST" in t for t in ev):
@@ -538,6 +545,8 @@ def main():
     ap.add_argument("--hover", type=float, help="hold upright (0 deg) with the fan on for this many seconds and report how still it stayed")
     ap.add_argument("--hover-sweep", help="run the hover once per P/D pair and rank them by how still the stand stayed, e.g. 'p5 d0.5, p4 d0.4'")
     ap.add_argument("--hover-relative", dest="hover_abs", action="store_false", help="hover about the pose the stand levels to; the default is absolute 0 (true vertical from the gravity vector)")
+    ap.add_argument("--hover-ox", type=float, default=0.0, help="constant X torque offset for the hover, N.m toward +tilt (stand only)")
+    ap.add_argument("--hover-oy", type=float, default=0.0, help="constant Y torque offset for the hover, N.m (stand only)")
     ap.add_argument("--hover-x", help="X gains for the hover, e.g. 'p6.75 d0.585'")
     ap.add_argument("--hover-y", help="Y gains for the hover (default: the same as X; Y has not been tuned)")
     ap.add_argument("--sweep", help="run these P/D pairs once each and rank them, e.g. 'p8 d0.9, p10 d1.1'")

@@ -151,7 +151,9 @@ AirX tuner      port {cfg['port']}
             secs = ask("seconds to hover", "10")
             xg = ask("X gains", "p4 d0.6")
             yg = ask("Y gains (Y has not been tuned; same as X by default)", xg)
-            run(commission, [cfg["port"], "--hover", secs, "--hover-x", xg, "--hover-y", yg, "--holds", f"{cfg['hold']:g}"] + [
+            ox = ask("X torque offset N.m (cancels the stand's pull; 0 = off)", "0.1")
+            oy = ask("Y torque offset N.m", "0")
+            run(commission, [cfg["port"], "--hover", secs, "--hover-x", xg, "--hover-y", yg, "--holds", f"{cfg['hold']:g}", "--hover-ox", ox, "--hover-oy", oy] + [
                              "--lpf", cfg["lpf"], "--rest", cfg["rest"]] + (["--vanehz", int(cfg["vanehz"])] if cfg["vanehz"] else []))
         elif choice == "10":
             lst = ask("P/D pairs", "p6.75 d0.585, p5 d0.5, p4 d0.4, p5 d0.7, p6.75 d0.4")
