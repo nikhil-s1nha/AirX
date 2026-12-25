@@ -151,8 +151,7 @@ AirX tuner      port {cfg['port']}
             secs = ask("seconds to hover", "10")
             xg = ask("X gains", "p4 d0.6")
             yg = ask("Y gains (Y has not been tuned; same as X by default)", xg)
-            ab = ask("hold ABSOLUTE vertical (y) or the pose the stand levels to (n)", "y").lower().startswith("y")
-            run(commission, [cfg["port"], "--hover", secs, "--hover-x", xg, "--hover-y", yg, "--holds", f"{cfg['hold']:g}"] + (["--hover-abs"] if ab else []) + [
+            run(commission, [cfg["port"], "--hover", secs, "--hover-x", xg, "--hover-y", yg, "--holds", f"{cfg['hold']:g}"] + [
                              "--lpf", cfg["lpf"], "--rest", cfg["rest"]] + (["--vanehz", int(cfg["vanehz"])] if cfg["vanehz"] else []))
         elif choice == "10":
             lst = ask("P/D pairs", "p6.75 d0.585, p5 d0.5, p4 d0.4, p5 d0.7, p6.75 d0.4")

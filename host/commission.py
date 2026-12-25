@@ -537,7 +537,7 @@ def main():
     ap.add_argument("--start-p", type=float, default=0.0, help="skip edge-search steps below this P")
     ap.add_argument("--hover", type=float, help="hold upright (0 deg) with the fan on for this many seconds and report how still it stayed")
     ap.add_argument("--hover-sweep", help="run the hover once per P/D pair and rank them by how still the stand stayed, e.g. 'p5 d0.5, p4 d0.4'")
-    ap.add_argument("--hover-abs", action="store_true", help="hover at absolute 0 (true vertical from the gravity vector) instead of the pose the stand levels to")
+    ap.add_argument("--hover-relative", dest="hover_abs", action="store_false", help="hover about the pose the stand levels to; the default is absolute 0 (true vertical from the gravity vector)")
     ap.add_argument("--hover-x", help="X gains for the hover, e.g. 'p6.75 d0.585'")
     ap.add_argument("--hover-y", help="Y gains for the hover (default: the same as X; Y has not been tuned)")
     ap.add_argument("--sweep", help="run these P/D pairs once each and rank them, e.g. 'p8 d0.9, p10 d1.1'")
