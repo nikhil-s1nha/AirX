@@ -2183,8 +2183,8 @@ static void stabTick(uint32_t now) {
     float exf = ex, eyf = ey;
     if (torque_cfg.kffx > 0 && torque_cfg.kpx > 0.01f) exf = ex - (torque_cfg.kffx / torque_cfg.kpx) * (-sp_ly);
     if (torque_cfg.kffy > 0 && torque_cfg.kpy > 0.01f) eyf = ey - (torque_cfg.kffy / torque_cfg.kpy) * sp_lx;
-    if (torque_cfg.koffx != 0 && torque_cfg.kpx > 0.01f) exf -= torque_cfg.koffx / torque_cfg.kpx;   // = a constant torque of koffx N.m
-    if (torque_cfg.koffy != 0 && torque_cfg.kpy > 0.01f) eyf -= torque_cfg.koffy / torque_cfg.kpy;
+    if (torque_cfg.koffx != 0 && torque_cfg.kpx > 0.01f) exf -= (torque_cfg.koffx / torque_cfg.kpx) * R2D;   // = a constant torque of koffx N.m (the error is in degrees, koff/kp in rad)
+    if (torque_cfg.koffy != 0 && torque_cfg.kpy > 0.01f) eyf -= (torque_cfg.koffy / torque_cfg.kpy) * R2D;
     torque_result = airx::compute(torque_cfg, torque_mode, torque_grid, exf, eyf, s_w, thrust, v_lim);
     if (!torque_result.valid && overridden(OF_MODEL, "torque model out of range: vanes neutral")) {
       for (int i = 0; i < 4; i++) vane_cmd[i] = 0;
