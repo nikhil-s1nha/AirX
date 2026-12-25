@@ -1474,7 +1474,7 @@ static const float VCAL_REF = 45.0f;            // calibration marks at +-45 deg
 // (struct VaneCal is defined near the top, with the other types: Arduino IDE prototypes)
 // VANE-CAL-BEGIN  (paste the `# VCAL {...}` numbers here and reflash)
 static const VaneCal VANE_CAL_DEFAULT[4] = {
-  {1320, 1800, 900}, {1409, 1900, 900}, {1589, 2069, 1100}, {1699, 2200, 1200},
+  {1340, 1830, 920}, {1359, 1860, 840}, {1589, 2069, 1100}, {1719, 2210, 1200},
 };
 // VANE-CAL-END
 // VANE-PORT-BEGIN  output channel per vane: 0 = D4, 1 = D5, 2 = D2, 3 = D3
