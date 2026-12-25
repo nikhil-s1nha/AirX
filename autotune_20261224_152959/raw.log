@@ -1,0 +1,87 @@
+15848.968 # GND STOP sent: laptop silent
+15848.968 # ABORT break (not running)
+15848.968 # ABORT user (not running)
+15848.968 T,103020,OFF,0,0,1000,5.00,23050,0,3268,2630
+15848.969 T,113029,OFF,0,0,1000,5.00,22998,0,3269,2303
+15849.535 T,114029,OFF,0,0,1000,5.00,22948,0,3181,2630
+15849.839 # GND ground station: Wi-Fi joined, stand ok, signal -41 dBm, laptop heartbeat on, 7590 lines dropped
+15849.852 # TCFG 0 1 0 0 0 0
+15849.852 # TPAR tkpx 6750000
+15849.852 # TPAR tkdx 585000
+15849.852 # TPAR tkpy 1000000
+15849.852 # TPAR tkdy 500000
+15849.852 # TPAR tkdz 5000
+15849.852 # TPAR tkffx 0
+15849.852 # TPAR tkffy 0
+15849.852 # TPAR tlever 170000
+15849.852 # TPAR trad 21500
+15849.852 # TPAR trho 1225000
+15849.852 # TPAR tarea 1050
+15849.852 # TPAR tslope 2460000
+15849.852 # TPAR teta 900000
+15849.852 # TPAR tvref 47500000
+15849.852 # TPAR ttref 14200000
+15849.852 # TPAR ttmin 500000
+15849.852 # TPAR ttmax 60000000
+15849.852 # TPAR tlimit 40000000
+15849.852 # TPAR tlinear 45000000
+15849.852 # TPAR ttau 120000
+15849.852 # TPAR tpreview 14200000
+15849.852 # TPAR tforce -1000000
+15849.852 # TCFG-END
+15849.852 # state OFF thr 1000 us (5.00 % @50Hz, duty 5.00 %)
+15849.852 # arm sw OFF vpack 22980 mV (sense OFF) vanes off
+15849.852 # fw stand-3.9.2-torque-tune reset SYST checks ON
+15849.852 # 5V rail 3277 mV (A2)
+15849.857 # IMU present 3 (bno=1 lsm=2 lis=4), stream on @ 100 Hz
+15849.857 # IMU read errors bno 0 lsm 0 lis 0
+15849.857 # BNO start: 1 resets, 0 silent, last silent sys 0 err 0
+15849.857 # BNO calib sys 0 gyro 3 accel 0 mag 0
+15849.860 # VCAL-NOW {"ref":45,"z":[1320,1409,1589,1699],"p":[1800,1900,2069,2200],"m":[900,900,1100,1200],"port":["D3","D4","D2","D5"]}
+15849.860 # vanes off @ 50 Hz, limit 400/10 deg, test amp 220/10 deg, slew 1000 deg/s
+15849.860 # LSM lpf code 6, Z vib limit 80/100 m/s2, lift 15 mm / 50 mm/s
+15849.860 # Z tgt 150 mm hold 20/10 s ceil 400 mm mass 1520 g tmax 290/100 kgf gam 100/100 umax 75/100
+15849.864 # cfg start 5.00 end 10.00 step 0.50 %
+15849.864 # cfg hold 1000 ms down 0 hb 1000 ms arm 3000 ms
+15849.864 # cfg gain 1000/1000 rate 50 Hz vanehz 50 Hz
+15849.864 # cfg scale 50/100 slew 200/100 per s
+15849.864 # cfg hxcal 1000/1000 lever 143/100 sd none hx711 0
+15850.550 T,115029,OFF,0,0,1000,5.00,23015,0,3189,2604
+15851.553 T,116029,OFF,0,0,1000,5.00,23000,0,3211,2647
+15851.820 # STAB already off
+15851.861 # gyro zero started: keep still, fan OFF for 2 seconds
+15852.120 # ERR gyro zero: keep rig still, fan OFF
+15852.548 T,117030,OFF,0,0,1000,5.00,22976,0,3217,2649
+15853.539 T,118030,OFF,0,0,1000,5.00,22967,0,3214,2588
+15854.537 T,119030,OFF,0,0,1000,5.00,22984,0,3241,2331
+15854.653 # gyro zero started: keep still, fan OFF for 2 seconds
+15855.547 T,120030,OFF,0,0,1000,5.00,22943,0,3287,2634
+15855.547 # ERR gyro zero: keep rig still, fan OFF
+15856.563 T,121030,OFF,0,0,1000,5.00,23029,0,3232,2315
+15857.538 T,122030,OFF,0,0,1000,5.00,23000,0,3285,2636
+15858.103 # gyro zero started: keep still, fan OFF for 2 seconds
+15858.536 T,123031,OFF,0,0,1000,5.00,23027,0,3297,2600
+15858.950 # ERR gyro zero: keep rig still, fan OFF
+15859.545 T,124033,OFF,0,0,1000,5.00,22988,0,3155,2612
+15860.540 T,125036,OFF,0,0,1000,5.00,22936,0,3223,2594
+15861.502 # gyro zero started: keep still, fan OFF for 2 seconds
+15861.536 T,126036,OFF,0,0,1000,5.00,22904,0,3219,2671
+15862.344 # ERR gyro zero: keep rig still, fan OFF
+15862.553 T,127036,OFF,0,0,1000,5.00,22964,0,3267,2673
+15863.540 T,128038,OFF,0,0,1000,5.00,22977,0,3246,2622
+15864.561 T,129038,OFF,0,0,1000,5.00,22981,0,3264,2576
+15864.904 # gyro zero started: keep still, fan OFF for 2 seconds
+15865.544 T,130038,OFF,0,0,1000,5.00,22981,0,3287,2673
+15865.757 # ERR gyro zero: keep rig still, fan OFF
+15866.543 T,131039,OFF,0,0,1000,5.00,22986,0,3279,2600
+15867.558 T,132039,OFF,0,0,1000,5.00,23032,0,3169,2616
+15868.296 # gyro zero started: keep still, fan OFF for 2 seconds
+15868.535 T,133039,OFF,0,0,1000,5.00,23041,0,3279,2691
+15869.180 # ERR gyro zero: keep rig still, fan OFF
+15869.199 # GND STOP sent: Ctrl-C / ESC
+15869.210 # ABORT break (not running)
+15869.210 # ABORT user (not running)
+15869.210 # ABORT user (not running)
+15869.418 # OFF (no pulses, A5 low)
+15869.418 # STAB already off
+15869.546 T,134039,OFF,0,0,1000,5.00,22945,0,3198,2636

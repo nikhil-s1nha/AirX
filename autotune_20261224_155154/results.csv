@@ -1,0 +1,2 @@
+trial,stage,xm,tkpy,tkdy,sglpf,cost,flag,reach,over,final_err,ring,vane_hf,sat,max_lean,peak_move,baseline,hold_mean,hold_sd,hold_wob,track,idle_sd,fw_start,fw_peak,fw_past,fw_final,fw_limited
+1,manual,0,6.0,0.585,20.0,4.72,,0.803,0.0,0.35,0.61,5.15,0.027,10.2,8.15,0.33,6.42,1.66,1.61,2.29,0.47,0.1,10.2,2.5,0.37,3

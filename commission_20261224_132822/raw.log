@@ -1,0 +1,10 @@
+8553.096 # GND EDF-STAND is on the air: signal -47 dBm, channel 6
+8562.433 # GND ERR not sent, no live link to the stand: stab off
+8572.920 # GND EDF-STAND is on the air: signal -41 dBm, channel 6
+8572.920 # GND ERR not sent, no live link to the stand: stab off
+8575.402 # GND ERR not sent, no live link to the stand: stab off
+8578.409 # GND ERR not sent, no live link to the stand: stab off
+8581.506 # GND STOP NOT DELIVERED, no link (Ctrl-C / ESC). The MKR stops by itself 1 s after losing the link
+8581.506 # GND STOP NOT DELIVERED, no link. The MKR stops by itself 1 s after losing the link
+8581.606 # GND STOP NOT DELIVERED, no link. The MKR stops by itself 1 s after losing the link
+8581.606 # GND ERR not sent, no live link to the stand: stab off

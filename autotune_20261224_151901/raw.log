@@ -1,0 +1,68 @@
+15190.885 T,4126642,OFF,0,0,1000,5.00,23743,0,3102,2566
+15190.885 # GND STOP sent: laptop silent
+15190.886 # TCFG 1 0 0 1 0 0
+15190.886 # ABORT break (not running)
+15190.886 # TCFG 1 0 0 1 0 0
+15190.886 # ABORT user (not running)
+15190.886 T,4146662,OFF,0,0,1000,5.00,23876,0,3220,2677
+15191.768 T,4147662,OFF,0,0,1000,5.00,23843,0,3145,2586
+15191.964 # STAB already off
+15192.018 # gyro zero started: keep still, fan OFF for 2 seconds
+15192.269 # GND ground station: Wi-Fi joined, stand ok, signal -35 dBm, laptop heartbeat on, 5847 lines dropped
+15192.292 # TCFG 1 0 0 0 1 0
+15192.293 # TPAR tkpx 4000000
+15192.293 # TPAR tkdx 400000
+15192.293 # TPAR tkpy 222300
+15192.293 # TPAR tkdy 148200
+15192.293 # TPAR tkdz 5000
+15192.293 # TPAR tlever 170000
+15192.293 # TPAR trad 21500
+15192.314 # TPAR trho 1225000
+15192.314 # TPAR tarea 1050
+15192.314 # TPAR tslope 2460000
+15192.314 # TPAR teta 900000
+15192.314 # TPAR tvref 47500000
+15192.314 # TPAR ttref 14200000
+15192.314 # TPAR ttmin 500000
+15192.314 # TPAR ttmax 60000000
+15192.314 # TPAR tlimit 40000000
+15192.314 # TPAR tlinear 45000000
+15192.314 # TPAR ttau 120000
+15192.314 # TPAR tpreview 14200000
+15192.314 # TPAR tforce -1000000
+15192.314 # TCFG-END
+15192.314 # state OFF thr 1000 us (5.00 % @50Hz, duty 5.00 %)
+15192.314 # arm sw OFF vpack 23861 mV (sense OFF) vanes on
+15192.314 # fw stand-3.9.1-torque-tune reset POR checks ON
+15192.314 # 5V rail 3200 mV (A2)
+15192.314 # IMU present 3 (bno=1 lsm=2 lis=4), stream on @ 100 Hz
+15192.319 # IMU read errors bno 0 lsm 0 lis 0
+15192.319 # BNO start: 1 resets, 0 silent, last silent sys 0 err 0
+15192.319 # BNO calib sys 0 gyro 3 accel 0 mag 0
+15192.319 # VCAL-NOW {"ref":45,"z":[1320,1409,1589,1699],"p":[1800,1900,2069,2200],"m":[900,900,1100,1200],"port":["D3","D4","D2","D5"]}
+15192.320 # vanes on @ 50 Hz, limit 400/10 deg, test amp 220/10 deg, slew 1000 deg/s
+15192.320 # LSM lpf code 6, Z vib limit 80/100 m/s2, lift 15 mm / 50 mm/s
+15192.320 # Z tgt 150 mm hold 20/10 s ceil 400 mm mass 1520 g tmax 290/100 kgf gam 100/100 umax 75/100
+15192.352 # cfg start 5.00 end 10.00 step 0.50 %
+15192.352 # cfg hold 1000 ms down 0 hb 1000 ms arm 3000 ms
+15192.352 # cfg gain 1011/1000 rate 50 Hz vanehz 50 Hz
+15192.352 # cfg scale 50/100 slew 200/100 per s
+15192.352 # cfg hxcal 1000/1000 lever 143/100 sd none hx711 0
+15192.774 T,4148662,OFF,0,0,1000,5.00,23867,0,3237,2343
+15194.903 T,4149662,OFF,0,0,1000,5.00,23807,0,3277,2671
+15195.797 T,4151663,OFF,0,0,1000,5.00,23879,0,3353,2566
+15196.789 T,4152663,OFF,0,0,1000,5.00,23812,0,3277,2628
+15197.776 T,4153663,OFF,0,0,1000,5.00,23858,0,3336,2737
+15198.799 T,4154663,OFF,0,0,1000,5.00,23891,0,3238,2641
+15199.790 T,4155663,OFF,0,0,1000,5.00,23788,0,3282,2520
+15200.002 # GND STOP sent: Ctrl-C / ESC
+15200.018 # TCFG 1 0 0 1 0 0
+15200.018 # ABORT break (not running)
+15200.018 # TCFG 1 0 0 1 0 0
+15200.031 # ABORT user (not running)
+15200.031 # TCFG 1 0 0 1 0 0
+15200.031 # ABORT user (not running)
+15200.220 # TCFG 1 0 0 1 0 0
+15200.220 # OFF (no pulses, A5 low)
+15200.237 # STAB already off
+15200.782 T,4156663,OFF,0,0,1000,5.00,23800,0,3286,2289

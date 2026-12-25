@@ -1,0 +1,15 @@
+{
+  "best": {
+    "tkpy": 7.593,
+    "tkdy": 0.619,
+    "sglpf": 10.0
+  },
+  "cost": 3.5318,
+  "target": 8.0,
+  "hold": 8.0,
+  "commands": [
+    "cfg tkpx 7.593",
+    "cfg tkdx 0.619",
+    "cfg sglpf 10"
+  ]
+}

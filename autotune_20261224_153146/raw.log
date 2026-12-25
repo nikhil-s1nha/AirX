@@ -1,0 +1,43 @@
+15956.411 # GND ground station: Wi-Fi searching, stand not connected, signal 0 dBm, laptop heartbeat on, 0 lines dropped
+15956.411 # GND ERR not sent, no live link to the stand: status
+15957.752 # GND stand link up, signal -39 dBm
+15959.507 # GND ERR not sent, no live link to the stand: stab off
+15960.224 # GND stand link LOST: no data
+15960.224 # GND stand link up, signal -39 dBm
+15962.586 # GND ERR not sent, no live link to the stand: stab off
+15962.793 # GND stand link LOST: no data
+15963.203 # GND stand link up, signal -40 dBm
+15965.279 # GND stand link LOST: no data
+15965.279 # GND stand link up, signal -39 dBm
+15965.587 # GND ERR not sent, no live link to the stand: stab off
+15966.082 # ABORT break (not running)
+15966.082 # ABORT user (not running)
+15966.082 # cfg start 5.00 end 10.00 step 0.50 %
+15966.082 # cfg hold 1000 ms down 0 hb 1000 ms arm 3000 ms
+15966.082 # cfg gain 1000/1000 rate 50 Hz vanehz 50 Hz
+15966.082 # cfg scale 50/100 slew 200/100 per s
+15966.082 # cfg hxcal 1000/1000 lever 143/100 sd none hx711 0
+15966.082 # cfg start 5.00 end 10.00 step 0.50 %
+15966.082 # cfg hold 1000 ms down 0 hb 1000 ms arm 3000 ms
+15966.082 # cfg gain 1000/1000 rate 50 Hz vanehz 50 Hz
+15966.082 # cfg scale 50/100 slew 200/100 per s
+15966.082 # cfg hxcal 1000/1000 lever 143/100 sd none hx711 0
+15966.084 # cfg start 5.00 end 10.00 step 0.50 %
+15966.084 # cfg hold 1000 ms down 0 hb 1000 ms arm 3000 ms
+15966.084 # cfg gain 1000/1000 rate 50 Hz vanehz 50 Hz
+15966.087 # cfg scale 50/100 slew 200/100 per s
+15966.087 # cfg hxcal 1000/1000 lever 143/100 sd none hx711 0
+15966.087 # cfg start 5.00 end 10.00 step 0.50 %
+15966.114 # cfg hold 1000 ms down 0 hb 1000 ms arm 3000 ms
+15966.114 # cfg gain 1000/1000 rate 50 Hz vanehz 50 Hz
+15966.114 # cfg scale 50/100 slew 200/100 per s
+15966.114 # cfg hxcal 1000/1000 lever 143/100 sd none hx711 0
+15966.599 T,231100,OFF,0,0,1000,5.00,22930,0,3242,2639
+15967.591 T,232100,OFF,0,0,1000,5.00,23005,0,3092,2590
+15968.543 # GND STOP sent: Ctrl-C / ESC
+15968.552 # ABORT break (not running)
+15968.552 # ABORT user (not running)
+15968.575 # ABORT user (not running)
+15968.594 T,233100,OFF,0,0,1000,5.00,22926,0,3137,2628
+15968.755 # OFF (no pulses, A5 low)
+15968.780 # STAB already off
