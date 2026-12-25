@@ -2287,6 +2287,11 @@ static void stabCommand(const char *a1, const char *a2) {
       stabMount(); toBody(upS, u);
       float tx = atan2f(u[1], u[2]) * R2D, ty = -atan2f(u[0], u[2]) * R2D;
       if (fabsf(tx) > 15 || fabsf(ty) > 15) { out("# ERR more than 15 deg from upright: level it first"); return; }
+      if (a2 && !strcmp(a2, "zero")) {            // absolute: no trim, 0 = true vertical from the BNO055 gravity vector
+        s_tx0 = s_ty0 = 0;
+        outf("# STAB level trim 0/10 0/10 deg (absolute: vertical is the target; now %ld/10 %ld/10 deg off)", lroundf(tx * 10), lroundf(ty * 10));
+        return;
+      }
       s_tx0 = tx; s_ty0 = ty;
       outf("# STAB level trim %ld/10 %ld/10 deg (until reset)", lroundf(tx * 10), lroundf(ty * 10));
       return;
@@ -2305,7 +2310,7 @@ static void stabCommand(const char *a1, const char *a2) {
     stabStatus();
     return;
   }
-  out("# ERR stab on|off|level|test|test stop|status");
+  out("# ERR stab on|off|level [zero]|test|test stop|status");
 }
 
 static bool stab_on_flag() { return stab_on; }
