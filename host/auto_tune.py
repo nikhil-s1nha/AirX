@@ -376,7 +376,7 @@ class Link:
                         self.pack_mv = int(p[7])
             except (ValueError, IndexError):
                 pass
-        if self.raw and (head == "#" or s[:2] in ("A,", "B,", "T,")):
+        if self.raw and (head == "#" or s[:2] in ("A,", "B,", "T,", "L,")):
             self.raw.write(f"{time.monotonic():.3f} {s}\n")
 
     # -- helpers
